@@ -12,8 +12,10 @@
 //! schemas and `x-kubernetes-preserve-unknown-fields` allow anything below;
 //! an object schema without `properties` is treated as free-form. `apiVersion`,
 //! `kind`, `metadata.*`, Crossplane machinery under `spec` (e.g.
-//! `compositionRef`, `crossplane`, `writeConnectionSecretToRef`) and
-//! `status.conditions` are always allowed. Paths using `[*]` are skipped.
+//! `compositionRef`, `crossplane`, `writeConnectionSecretToRef`),
+//! `status.conditions` and `status.crossplane` (reserved since Crossplane 2.5)
+//! are always allowed, whatever the XRD's version or scope. Paths using `[*]`
+//! are skipped.
 
 use super::{Doc, Rule};
 use crate::diagnostic::{Diagnostic, Severity};
@@ -39,6 +41,10 @@ const SPEC_MACHINERY: &[&str] = &[
     "publishConnectionDetailsTo",
     "crossplane",
 ];
+
+/// Fields Crossplane owns under `status` of a composite resource. `crossplane`
+/// is reserved since Crossplane 2.5 (it holds `status.crossplane.deletionPolicy`).
+const STATUS_MACHINERY: &[&str] = &["conditions", "crossplane"];
 
 impl Rule for PatchPathNotInXrd {
     fn id(&self) -> &'static str {
@@ -163,7 +169,7 @@ fn xr_path_exists(root: &Value, segs: &[Seg]) -> bool {
             _ => schema_has(root, segs),
         },
         Some(Seg::Key(k)) if k == "status" => match segs.get(1) {
-            Some(Seg::Key(f)) if f == "conditions" => true,
+            Some(Seg::Key(f)) if STATUS_MACHINERY.contains(&f.as_str()) => true,
             _ => schema_has(root, segs),
         },
         _ => false,
@@ -253,5 +259,15 @@ properties:
         assert!(ok("status.conditions"));
         assert!(!ok("status.endpoint"));
         assert!(!ok("data.x"));
+    }
+
+    #[test]
+    fn status_crossplane_is_reserved_for_crossplane() {
+        // Crossplane 2.5 writes `status.crossplane.deletionPolicy`; XRDs never declare it.
+        assert!(ok("status.crossplane.deletionPolicy"));
+        assert!(ok("status.crossplane"));
+        // Only the reserved subtree is exempt, not look-alike or sibling status fields.
+        assert!(!ok("status.crossplanes.deletionPolicy"));
+        assert!(!ok("status.atProvider.crossplane"));
     }
 }

@@ -31,9 +31,9 @@ Core rules are provider-neutral and always on. Provider packs (`aws`, `gcp`, `az
 | Rule | Pack | Severity | Checks |
 |---|---|---|---|
 | `xrd-required-without-default` | core | warning | XRD spec field listed in `required` without a schema `default` |
-| `composition-missing-function` | core | error | pipeline step references a function that no loaded `Function` declares (silent if no Function is loaded) |
+| `composition-missing-function` | core | error | pipeline step references a function that no loaded `Function` declares (silent if no Function is loaded); a step that sets `function` (OCI reference by digest, Crossplane 2.5+) is not looked up; a step with neither `functionRef` nor `function`, or with an empty one, is always an error |
 | `composition-missing-deletion-policy` | core | warning | composed resource `base` sets neither `deletionPolicy` nor `managementPolicies` (an explicit `managementPolicies` counts as satisfying) |
-| `patch-path-not-in-xrd` | core | error | composite-side patch `fromFieldPath`/`toFieldPath` not in the XRD OpenAPI schema (skipped if the XRD is not loaded) |
+| `patch-path-not-in-xrd` | core | error | composite-side patch `fromFieldPath`/`toFieldPath` not in the XRD OpenAPI schema (skipped if the XRD is not loaded); fields Crossplane itself writes, such as `spec.crossplane`, `status.conditions` and `status.crossplane` (reserved since Crossplane 2.5), are always allowed |
 
 See [examples/](examples/README.md) for sets that trigger each rule.
 
@@ -90,13 +90,13 @@ $ cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings
     Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.11s
 
 $ cargo test --locked
-test result: ok. 32 passed; 0 failed   (unit: config, ignore, model, loader, yamlpath, rules/engine/packs)
+test result: ok. 33 passed; 0 failed   (unit: config, ignore, model, loader, yamlpath, rules/engine/packs)
 test result: ok. 3 passed; 0 failed    (bin: clap definition)
 test result: ok. 21 passed; 0 failed   (tests/cli.rs)
 test result: ok. 1 passed; 0 failed    (tests/examples.rs)
-test result: ok. 8 passed; 0 failed    (tests/loader.rs)
+test result: ok. 9 passed; 0 failed    (tests/loader.rs)
 test result: ok. 5 passed; 0 failed    (tests/packs.rs; aws, gcp, azure)
-test result: ok. 7 passed; 0 failed    (tests/rules.rs)
+test result: ok. 11 passed; 0 failed   (tests/rules.rs)
 test result: ok. 6 passed; 0 failed    (tests/sarif.rs; schema validation + snapshots)
 
 $ target/debug/xplint examples --format sarif | head -9; echo "exit=${PIPESTATUS[0]}"

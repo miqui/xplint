@@ -47,12 +47,36 @@ fn parses_pipeline_composition() {
     assert!(c.spec.is_pipeline());
     assert_eq!(c.spec.pipeline.len(), 2);
     assert_eq!(
-        c.spec.pipeline[0].function_ref.name,
-        "function-patch-and-transform"
+        c.spec.pipeline[0]
+            .function_ref
+            .as_ref()
+            .map(|r| r.name.as_str()),
+        Some("function-patch-and-transform")
     );
     assert!(c.spec.pipeline[0].input.is_some());
     assert!(c.spec.pipeline[1].input.is_none());
     assert!(c.metadata.extra.contains_key("labels"));
+}
+
+#[test]
+fn parses_pipeline_step_referencing_function_by_oci_digest() {
+    // Crossplane >= 2.5: a step sets exactly one of `functionRef` or `function`.
+    let docs = load_file(&fixture("composition-oci-function.yaml")).unwrap();
+    let Resource::Composition(c) = &docs[0].resource else {
+        panic!("not a Composition")
+    };
+    let by_digest = &c.spec.pipeline[0];
+    assert_eq!(
+        by_digest.function.as_deref(),
+        Some("xpkg.crossplane.io/crossplane-contrib/function-patch-and-transform@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    );
+    assert!(by_digest.function_ref.is_none());
+    let by_name = &c.spec.pipeline[1];
+    assert_eq!(
+        by_name.function_ref.as_ref().map(|r| r.name.as_str()),
+        Some("function-auto-ready")
+    );
+    assert!(by_name.function.is_none());
 }
 
 #[test]
@@ -116,6 +140,7 @@ fn round_trip_every_fixture() {
         "xrd-v1.yaml",
         "xrd-v2.yaml",
         "composition-pipeline.yaml",
+        "composition-oci-function.yaml",
         "function.yaml",
         "multi.yaml",
     ] {
