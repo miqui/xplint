@@ -23,4 +23,4 @@ Written before implementation; `.github/workflows/ci.yml` must match it.
 Job names are exactly `lint`, `test`, `audit` so they can be used as required status checks (`lint` and `test` only).
 
 ## Later
-- SARIF upload (`github/codeql-action/upload-sarif`) once stage 4 lands; needs `security-events: write` on that job only.
+- SARIF upload of xplint's own results (`github/codeql-action/upload-sarif`). Stage 4 landed `--format sarif` and an example workflow for repositories that use xplint ([sarif-upload.md](sarif-upload.md)), but this repository's CI does not upload yet. When it does, it needs `security-events: write` on that job only.

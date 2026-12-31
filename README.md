@@ -14,8 +14,8 @@ Existing tools cover other layers:
 | Tool | Covers | Gap |
 |---|---|---|
 | [crossplane-contrib/crossplane-lint](https://github.com/crossplane-contrib/crossplane-lint) (Go) | Patch-and-transform era Compositions | Roadmap items unfinished; little pipeline-mode coverage |
-| `crossplane beta validate` | Schema validation | No policy or style rules |
-| `crossplane render` | Renders output locally | Not a linter |
+| `crossplane resource validate` (formerly `crossplane beta validate`) | Schema validation | No policy or style rules |
+| `crossplane composition render` (formerly `crossplane render`, still accepted as an alias) | Renders output locally | Not a linter |
 | xprin | Test framework | Not a linter |
 
 xplint targets opinionated policy rules and pipeline-mode coverage. It is also a vehicle for learning Rust (serde, traits, schema walking, clap, SARIF).

@@ -20,12 +20,12 @@ jobs:
       contents: read
       security-events: write   # required to upload SARIF
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install xplint
         run: cargo install --git https://github.com/miqui/xplint --locked
       - name: Lint (never fails the step; code scanning reports findings)
         run: xplint --format sarif crossplane/ > xplint.sarif || [ $? -eq 1 ]
-      - uses: github/codeql-action/upload-sarif@v3
+      - uses: github/codeql-action/upload-sarif@v4
         if: always()
         with:
           sarif_file: xplint.sarif

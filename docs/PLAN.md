@@ -8,7 +8,7 @@ Numbered 1-to-8 flow diagram (editable): [xplint-flow.drawio](xplint-flow.drawio
 
 ```mermaid
 flowchart TD
-    S1["1 Inputs: files, dirs, stdin"] --> S2["2 Parse: serde_yaml, multi-doc"]
+    S1["1 Inputs: files, dirs, stdin"] --> S2["2 Parse: serde_yaml_ng, multi-doc"]
     S2 --> S3["3 Typed models: XRD, Composition, Function"]
     S3 --> S4["4 Pack router: core always, aws/gcp/azure by API group + kind"]
     S4 --> S5["5 Rule engine: core rules on by default, any rule disabled via rules:"]
@@ -26,9 +26,10 @@ flowchart TD
 - `.xplint.yaml` has two maps: `packs:` toggles whole packs only (`packs: { aws: on, gcp: off }`); `rules:` disables any individual rule (core or pack) or changes its severity.
 - `packs.<name>: on` is the default and means auto-activate for matching documents only; it never applies that pack's rules to non-matching documents (no-op). `off` disables the pack even for matching documents.
 - Rationale: no rebuilds, one binary for every team, simple CI. Cargo features are reserved for heavy optional parts (Ratatui TUI, stage 6).
-- Roadmap: CRD-aware schema checks that load provider CRDs (like `crossplane beta validate`) for field-level checks on any provider without hand-coded rules (stage 5 optional).
+- Roadmap: CRD-aware schema checks that load provider CRDs (like `crossplane resource validate`, formerly `crossplane beta validate`) for field-level checks on any provider without hand-coded rules (stage 5 optional).
 
 ## Stage 0: Scaffold + CI
+- Status: done (initial commit `a43262a`).
 - Goal: compiling bin crate with CI.
 - Deliverables: Cargo project, pinned toolchain, LICENSE, README, `docs/CI.md`, `ci.yml`.
 - Acceptance: `cargo fmt --check`, `clippy -D warnings`, `cargo test --locked` pass locally and in CI.
@@ -36,12 +37,13 @@ flowchart TD
 
 ## Stage 1: Parse YAML into typed models
 - Goal: load multi-document YAML into typed XRD/Composition/Function models.
-- Status: done (PR `stage1-models`). Uses `serde_yaml_ng` (maintained fork) because `serde_yaml` is archived/deprecated; the diagram label still says serde_yaml.
+- Status: done (PR `stage1-models`). Uses `serde_yaml_ng` (maintained fork) because `serde_yaml` is archived/deprecated; the draw.io/PNG flow diagram label still says serde_yaml.
 - Deliverables: serde/serde_yaml_ng deps; `model` module; multi-doc splitter keeping document index and line offsets; unknown kinds kept as generic docs; fixtures under `tests/fixtures`.
 - Acceptance: v1 and v2 XRDs, pipeline Compositions and Functions parse; malformed YAML gives an error with file and document number; round-trip tests.
-- Rust: serde derive, `Option`, enums with `#[serde(tag)]`/untagged, `Result` and custom error types, `serde_yaml::Value`.
+- Rust: serde derive, `Option`, enums with `#[serde(tag)]`/untagged, `Result` and custom error types, `serde_yaml_ng::Value`.
 
 ## Stage 2: Rule trait, engine, diagnostics
+- Status: done (PR `stage2-rules`).
 - Goal: pluggable rules producing located diagnostics.
 - Deliverables: `trait Rule { id, severity, check(&Doc) -> Vec<Diagnostic> }`; `Diagnostic { rule, severity, file, line, path, message }`; line resolved from a YAML path; engine running all rules with pack-aware rule registration (each rule tagged core or a pack); first four rules (catalog below).
 - Acceptance: each rule has pass and fail fixtures; diagnostics sorted by file/line; patch-path rule resolves paths against the XRD OpenAPI schema.
@@ -63,6 +65,7 @@ flowchart TD
 
 ## Stage 5 (optional): `crossplane render` integration
 - Goal: lint rendered managed resources.
+- Note: since the standalone Crossplane CLI the command is `crossplane composition render`; `crossplane render` is kept as a hidden alias (checked against CLI v2.5.1).
 - Deliverables: `--render` shells out to `crossplane render`; policy rules on output (RDS deletion protection, no public ingress); optional: load provider CRDs for CRD-aware schema checks (field-level, any provider).
 - Acceptance: skipped with a clear message if `crossplane` missing; rules fire on fixtures.
 - Rust: `std::process::Command`, error handling across processes, feature flags.
