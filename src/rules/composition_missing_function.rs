@@ -9,7 +9,7 @@
 //! Since Crossplane 2.5 a step may instead set `function`, an OCI reference by
 //! digest that Crossplane installs itself (alpha). Such a step has no name to
 //! look up and is not checked. Crossplane requires exactly one of the two, so a
-//! step with neither is always an error.
+//! step with neither, or with an empty `function`, is always an error.
 
 use super::{Doc, Rule};
 use crate::diagnostic::{Diagnostic, Severity};
@@ -52,6 +52,10 @@ impl Rule for CompositionMissingFunction {
                     };
                     (step_path.key("functionRef").key("name"), message)
                 }
+                (None, Some(function)) if function.is_empty() => (
+                    step_path.key("function"),
+                    format!("step '{}' has an empty function", step.step),
+                ),
                 // Referenced by OCI digest: Crossplane installs it, there is no name to look up.
                 (None, Some(_)) => continue,
                 (None, None) => (

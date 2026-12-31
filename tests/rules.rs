@@ -90,6 +90,20 @@ fn composition_missing_function_flags_step_with_no_function_reference() {
 }
 
 #[test]
+fn composition_missing_function_flags_empty_oci_function_reference() {
+    // `function: ""` names no package, so it must not get the digest-reference exemption.
+    let d = lint(
+        "composition-missing-function.empty-oci-ref.fail.yaml",
+        "composition-missing-function",
+    );
+    assert_eq!(
+        summary(&d),
+        [(12, Severity::Error, "spec.pipeline[0].function")]
+    );
+    assert!(d[0].message.contains("patch-and-transform"));
+}
+
+#[test]
 fn composition_missing_deletion_policy() {
     let r = "composition-missing-deletion-policy";
     // pass: one base sets deletionPolicy, the other only managementPolicies.
