@@ -8,7 +8,7 @@ Written before implementation; `.github/workflows/ci.yml` must match it.
 
 ## Principles
 - Keyless: no secrets, no tokens beyond the default read-only `GITHUB_TOKEN` (`permissions: contents: read`).
-- Pinned toolchain: Rust `1.98.0`, same version as `rust-toolchain.toml`. Update both together.
+- Pinned toolchain: Rust `1.101.0`, same version as `rust-toolchain.toml`. Update both together.
 - `Cargo.lock` is committed; jobs use `--locked`.
 - Actions pinned to major tags: `actions/checkout@v4`, `Swatinem/rust-cache@v2`, `dtolnay/rust-toolchain` (with the explicit toolchain input).
 

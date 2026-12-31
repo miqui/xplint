@@ -83,7 +83,7 @@ packs:                       # whole packs only: aws, gcp, azure
 The pack mechanism is exercised in `tests/packs.rs` with a test-registered AWS rule, since no AWS rules ship before Stage 5.
 
 ## Run manually
-Commands below were run from the repo root with Rust 1.98.0 (output trimmed where noted).
+Commands below were run from the repo root with Rust 1.101.0 (output trimmed where noted).
 
 ```
 $ cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings
