@@ -45,7 +45,13 @@ pub struct CompositeTypeRef {
 #[serde(rename_all = "camelCase")]
 pub struct PipelineStep {
     pub step: String,
-    pub function_ref: FunctionRef,
+    /// Reference by name to an installed `Function`. Crossplane requires exactly one of
+    /// `functionRef` or `function`; a step with neither is reported by a rule, not the loader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_ref: Option<FunctionRef>,
+    /// Crossplane >= 2.5 (alpha): OCI reference, by digest, to the function package to run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<Value>,
     #[serde(flatten)]

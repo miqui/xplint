@@ -5,6 +5,11 @@
 //! stays silent (like `patch-path-not-in-xrd` without an XRD), because linting a
 //! Composition alone says nothing about where its functions live. A step with an
 //! empty `functionRef.name` is always an error.
+//!
+//! Since Crossplane 2.5 a step may instead set `function`, an OCI reference by
+//! digest that Crossplane installs itself (alpha). Such a step has no name to
+//! look up and is not checked. Crossplane requires exactly one of the two, so a
+//! step with neither is always an error.
 
 use super::{Doc, Rule};
 use crate::diagnostic::{Diagnostic, Severity};
@@ -31,22 +36,28 @@ impl Rule for CompositionMissingFunction {
         let functions = doc.function_names();
         let mut out = Vec::new();
         for (i, step) in comp.spec.pipeline.iter().enumerate() {
-            let name = step.function_ref.name.as_str();
-            let path = YamlPath::new()
-                .key("spec")
-                .key("pipeline")
-                .idx(i)
-                .key("functionRef")
-                .key("name");
-            let message = if name.is_empty() {
-                format!("step '{}' has an empty functionRef.name", step.step)
-            } else if !functions.is_empty() && !functions.contains(&name) {
-                format!(
-                    "step '{}' references function '{name}' which is not declared by any loaded Function",
-                    step.step
-                )
-            } else {
-                continue;
+            let step_path = YamlPath::new().key("spec").key("pipeline").idx(i);
+            let (path, message) = match (&step.function_ref, &step.function) {
+                (Some(function_ref), _) => {
+                    let name = function_ref.name.as_str();
+                    let message = if name.is_empty() {
+                        format!("step '{}' has an empty functionRef.name", step.step)
+                    } else if !functions.is_empty() && !functions.contains(&name) {
+                        format!(
+                            "step '{}' references function '{name}' which is not declared by any loaded Function",
+                            step.step
+                        )
+                    } else {
+                        continue;
+                    };
+                    (step_path.key("functionRef").key("name"), message)
+                }
+                // Referenced by OCI digest: Crossplane installs it, there is no name to look up.
+                (None, Some(_)) => continue,
+                (None, None) => (
+                    step_path,
+                    format!("step '{}' sets neither functionRef nor function", step.step),
+                ),
             };
             out.push(doc.diagnostic(ID, Severity::Error, &path, message));
         }

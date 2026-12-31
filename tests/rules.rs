@@ -66,6 +66,30 @@ fn composition_missing_function_is_silent_without_any_function() {
 }
 
 #[test]
+fn composition_missing_function_ignores_step_referencing_function_by_oci_digest() {
+    // Crossplane >= 2.5: a step may set `function` (an OCI reference by digest) instead of
+    // `functionRef`. A Function is loaded, so name lookups are active, but a digest reference
+    // has no name to look up and Crossplane installs the package itself.
+    let d = lint(
+        "composition-missing-function.oci-ref.pass.yaml",
+        "composition-missing-function",
+    );
+    assert!(d.is_empty(), "{d:?}");
+}
+
+#[test]
+fn composition_missing_function_flags_step_with_no_function_reference() {
+    // The second step sets neither `functionRef` nor `function`. No Function is loaded, which
+    // silences name lookups (first step) but must not silence this.
+    let d = lint(
+        "composition-missing-function.no-ref.fail.yaml",
+        "composition-missing-function",
+    );
+    assert_eq!(summary(&d), [(18, Severity::Error, "spec.pipeline[1]")]);
+    assert!(d[0].message.contains("no-function"));
+}
+
+#[test]
 fn composition_missing_deletion_policy() {
     let r = "composition-missing-deletion-policy";
     // pass: one base sets deletionPolicy, the other only managementPolicies.
@@ -101,6 +125,18 @@ fn patch_path_not_in_xrd() {
             ),
         ]
     );
+}
+
+#[test]
+fn patch_path_allows_fields_reserved_for_crossplane() {
+    // `spec.crossplane` and, since Crossplane 2.5, `status.crossplane` are written by Crossplane
+    // on the composite resource, so an XRD schema never declares them. The fixture's XRD does
+    // declare `status` (with `endpoint` only), so the schema walk alone would reject the path.
+    let d = lint(
+        "patch-path-not-in-xrd.reserved.pass.yaml",
+        "patch-path-not-in-xrd",
+    );
+    assert!(d.is_empty(), "{d:?}");
 }
 
 #[test]
