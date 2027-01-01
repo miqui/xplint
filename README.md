@@ -96,6 +96,7 @@ test result: ok. 21 passed; 0 failed   (tests/cli.rs)
 test result: ok. 1 passed; 0 failed    (tests/examples.rs)
 test result: ok. 9 passed; 0 failed    (tests/loader.rs)
 test result: ok. 5 passed; 0 failed    (tests/packs.rs; aws, gcp, azure)
+test result: ok. 1 passed; 0 failed    (tests/performance.rs; about 6 s, timing growth on a large example)
 test result: ok. 22 passed; 0 failed   (tests/rules.rs)
 test result: ok. 6 passed; 0 failed    (tests/sarif.rs; schema validation + snapshots)
 

@@ -32,6 +32,17 @@ using that provider's own resources:
 | `serverless.yaml` | two linked resources, outputs copied to the composite's `status` | Lambda Function, IAM Role | Cloud Run Service, Service Account | Linux Function App, Service Plan |
 | `database.yaml` | PostgreSQL with `deletionPolicy: Orphan`, so the data outlives the composite | RDS Instance, Subnet Group | Cloud SQL Instance, Database | Flexible Server, Database |
 
+`clean/aws/platform.yaml` is the large one: an application platform with a network
+across three zones, EKS, PostgreSQL, a cache, buckets, a job queue and alarms (81
+resources in seven pipeline steps). It also shows environment patches, values passed
+between resources through the composite's `status`, and a `deletionPolicy` set by a
+patch. `tests/performance.rs` lints scaled-up copies of it and fails if the time grows
+much faster than the input; to see the timings:
+
+```
+cargo test --release --test performance -- --nocapture
+```
+
 `clean/inline-ignore/xrd.yaml` uses no provider: it has a required field with no
 sensible default, suppressed by an inline `# xplint-ignore` comment.
 
