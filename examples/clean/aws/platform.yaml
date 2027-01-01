@@ -1,0 +1,2339 @@
+# A large, realistic Composition: an application platform with a network across three zones, EKS,
+# PostgreSQL, a cache, buckets, a job queue and alarms (81 resources in seven pipeline steps).
+# tests/performance.rs also uses it as its workload.
+apiVersion: apiextensions.crossplane.io/v1
+kind: CompositeResourceDefinition
+metadata:
+  name: xplatforms.platform.aws.example.org
+spec:
+  group: platform.aws.example.org
+  names:
+    kind: XPlatform
+    plural: xplatforms
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required:
+                - region
+                - size
+              properties:
+                region:
+                  type: string
+                  default: us-east-1
+                environment:
+                  type: string
+                  enum:
+                    - dev
+                    - staging
+                    - production
+                  default: dev
+                size:
+                  type: string
+                  enum:
+                    - small
+                    - medium
+                    - large
+                  default: small
+                tags:
+                  type: object
+                  additionalProperties:
+                    type: string
+                network:
+                  type: object
+                  default: {}
+                  properties:
+                    cidrPrefix:
+                      type: string
+                      description: First two numbers of the /16 network
+                      pattern: ^\d{1,3}\.\d{1,3}$
+                      default: "10.0"
+                cluster:
+                  type: object
+                  default: {}
+                  properties:
+                    version:
+                      type: string
+                      default: "1.34"
+                    publicEndpoint:
+                      type: boolean
+                      default: false
+                    minNodes:
+                      type: integer
+                      minimum: 1
+                      default: 3
+                    maxNodes:
+                      type: integer
+                      minimum: 1
+                      default: 6
+                database:
+                  type: object
+                  default: {}
+                  properties:
+                    version:
+                      type: string
+                      description: PostgreSQL major version
+                      default: "17"
+                    storageGb:
+                      type: integer
+                      minimum: 20
+                      default: 50
+                    highAvailability:
+                      type: boolean
+                      default: true
+                cache:
+                  type: object
+                  default: {}
+                  properties:
+                    replicas:
+                      type: integer
+                      minimum: 2
+                      maximum: 6
+                      default: 2
+                storage:
+                  type: object
+                  default: {}
+                  properties:
+                    retention:
+                      type: string
+                      description: What happens to the buckets and the key when the platform is deleted
+                      enum:
+                        - Retain
+                        - Delete
+                      default: Retain
+                queue:
+                  type: object
+                  default: {}
+                  properties:
+                    maxReceives:
+                      type: integer
+                      minimum: 1
+                      default: 5
+                alerts:
+                  type: object
+                  properties:
+                    email:
+                      type: string
+            status:
+              type: object
+              properties:
+                network:
+                  type: object
+                  properties:
+                    vpcId:
+                      type: string
+                key:
+                  type: object
+                  properties:
+                    arn:
+                      type: string
+                cluster:
+                  type: object
+                  properties:
+                    endpoint:
+                      type: string
+                    securityGroupId:
+                      type: string
+                database:
+                  type: object
+                  properties:
+                    endpoint:
+                      type: string
+                    replicaEndpoint:
+                      type: string
+                    identifier:
+                      type: string
+                cache:
+                  type: object
+                  properties:
+                    endpoint:
+                      type: string
+                storage:
+                  type: object
+                  properties:
+                    assetsBucket:
+                      type: string
+                    logsBucket:
+                      type: string
+                queue:
+                  type: object
+                  properties:
+                    url:
+                      type: string
+                    name:
+                      type: string
+                    deadLetterArn:
+                      type: string
+                    deadLetterName:
+                      type: string
+                alerts:
+                  type: object
+                  properties:
+                    topicArn:
+                      type: string
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-environment-configs
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-environment-configs:v0.9.4
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-patch-and-transform
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-patch-and-transform:v0.11.4
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-auto-ready
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-auto-ready:v0.7.6
+---
+apiVersion: apiextensions.crossplane.io/v1beta1
+kind: EnvironmentConfig
+metadata:
+  name: platform-defaults
+data:
+  costCenter: cc-1000
+  logRetentionDays: 30
+---
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: aws-platform
+spec:
+  compositeTypeRef:
+    apiVersion: platform.aws.example.org/v1alpha1
+    kind: XPlatform
+  mode: Pipeline
+  pipeline:
+    - step: load-defaults
+      functionRef:
+        name: function-environment-configs
+      input:
+        apiVersion: environmentconfigs.fn.crossplane.io/v1beta1
+        kind: Input
+        spec:
+          environmentConfigs:
+            - type: Reference
+              ref:
+                name: platform-defaults
+    # Also turns spec.size into machine types, which the later steps read from the environment.
+    - step: network
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        environment:
+          patches:
+            - type: FromCompositeFieldPath
+              fromFieldPath: spec.size
+              toFieldPath: nodeType
+              transforms:
+                - type: map
+                  map:
+                    small: m6i.large
+                    medium: m6i.xlarge
+                    large: m6i.2xlarge
+            - type: FromCompositeFieldPath
+              fromFieldPath: spec.size
+              toFieldPath: databaseClass
+              transforms:
+                - type: map
+                  map:
+                    small: db.t4g.medium
+                    medium: db.m6g.large
+                    large: db.m6g.2xlarge
+            - type: FromCompositeFieldPath
+              fromFieldPath: spec.size
+              toFieldPath: cacheType
+              transforms:
+                - type: map
+                  map:
+                    small: cache.t4g.small
+                    medium: cache.m6g.large
+                    large: cache.m6g.xlarge
+        patchSets:
+          - name: region
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.region
+          - name: tags
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: spec.forProvider.tags.platform
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.environment
+                toFieldPath: spec.forProvider.tags.environment
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.tags.team
+                toFieldPath: spec.forProvider.tags.team
+              - type: FromEnvironmentFieldPath
+                fromFieldPath: costCenter
+                toFieldPath: spec.forProvider.tags.cost-center
+        resources:
+          - name: vpc
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: VPC
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  enableDnsHostnames: true
+                  enableDnsSupport: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.network.cidrPrefix
+                toFieldPath: spec.forProvider.cidrBlock
+                transforms:
+                  - type: string
+                    string:
+                      type: Format
+                      fmt: "%s.0.0/16"
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.id
+                toFieldPath: status.network.vpcId
+          - name: internet-gateway
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: InternetGateway
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  vpcIdSelector:
+                    matchControllerRef: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+          # The public subnets, one per zone.
+          - name: subnet-public-a
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: Subnet
+              metadata:
+                labels:
+                  tier: public
+                  zone: a
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  vpcIdSelector:
+                    matchControllerRef: true
+                  mapPublicIpOnLaunch: true
+                  tags:
+                    kubernetes.io/role/elb: "1"
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.availabilityZone
+                transforms:
+                  - type: string
+                    string:
+                      type: Format
+                      fmt: "%sa"
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.network.cidrPrefix
+                toFieldPath: spec.forProvider.cidrBlock
+                transforms:
+                  - type: string
+                    string:
+                      type: Format
+                      fmt: "%s.0.0/20"
+          - name: subnet-public-b
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: Subnet
+              metadata:
+                labels:
+                  tier: public
+                  zone: b
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  vpcIdSelector:
+                    matchControllerRef: true
+                  mapPublicIpOnLaunch: true
+                  tags:
+                    kubernetes.io/role/elb: "1"
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.availabilityZone
+                transforms:
+                  - type: string
+                    string:
+                      type: Format
+                      fmt: "%sb"
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.network.cidrPrefix
+                toFieldPath: spec.forProvider.cidrBlock
+                transforms:
+                  - type: string
+                    string:
+                      type: Format
+                      fmt: "%s.16.0/20"
+          - name: subnet-public-c
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: Subnet
+              metadata:
+                labels:
+                  tier: public
+                  zone: c
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  vpcIdSelector:
+                    matchControllerRef: true
+                  mapPublicIpOnLaunch: true
+                  tags:
+                    kubernetes.io/role/elb: "1"
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.availabilityZone
+                transforms:
+                  - type: string
+                    string:
+                      type: Format
+                      fmt: "%sc"
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.network.cidrPrefix
+                toFieldPath: spec.forProvider.cidrBlock
+                transforms:
+                  - type: string
+                    string:
+                      type: Format
+                      fmt: "%s.32.0/20"
+          # The app subnets, one per zone.
+          - name: subnet-app-a
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: Subnet
+              metadata:
+                labels:
+                  tier: app
+                  zone: a
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  vpcIdSelector:
+                    matchControllerRef: true
+                  tags:
+                    kubernetes.io/role/internal-elb: "1"
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.availabilityZone
+                transforms:
+                  - type: string
+                    string:
+                      type: Format
+                      fmt: "%sa"
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.network.cidrPrefix
+                toFieldPath: spec.forProvider.cidrBlock
+                transforms:
+                  - type: string
+                    string:
+                      type: Format
+                      fmt: "%s.48.0/20"
+          - name: subnet-app-b
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: Subnet
+              metadata:
+                labels:
+                  tier: app
+                  zone: b
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  vpcIdSelector:
+                    matchControllerRef: true
+                  tags:
+                    kubernetes.io/role/internal-elb: "1"
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.availabilityZone
+                transforms:
+                  - type: string
+                    string:
+                      type: Format
+                      fmt: "%sb"
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.network.cidrPrefix
+                toFieldPath: spec.forProvider.cidrBlock
+                transforms:
+                  - type: string
+                    string:
+                      type: Format
+                      fmt: "%s.64.0/20"
+          - name: subnet-app-c
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: Subnet
+              metadata:
+                labels:
+                  tier: app
+                  zone: c
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  vpcIdSelector:
+                    matchControllerRef: true
+                  tags:
+                    kubernetes.io/role/internal-elb: "1"
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.availabilityZone
+                transforms:
+                  - type: string
+                    string:
+                      type: Format
+                      fmt: "%sc"
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.network.cidrPrefix
+                toFieldPath: spec.forProvider.cidrBlock
+                transforms:
+                  - type: string
+                    string:
+                      type: Format
+                      fmt: "%s.80.0/20"
+          # The data subnets, one per zone.
+          - name: subnet-data-a
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: Subnet
+              metadata:
+                labels:
+                  tier: data
+                  zone: a
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  vpcIdSelector:
+                    matchControllerRef: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.availabilityZone
+                transforms:
+                  - type: string
+                    string:
+                      type: Format
+                      fmt: "%sa"
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.network.cidrPrefix
+                toFieldPath: spec.forProvider.cidrBlock
+                transforms:
+                  - type: string
+                    string:
+                      type: Format
+                      fmt: "%s.96.0/20"
+          - name: subnet-data-b
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: Subnet
+              metadata:
+                labels:
+                  tier: data
+                  zone: b
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  vpcIdSelector:
+                    matchControllerRef: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.availabilityZone
+                transforms:
+                  - type: string
+                    string:
+                      type: Format
+                      fmt: "%sb"
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.network.cidrPrefix
+                toFieldPath: spec.forProvider.cidrBlock
+                transforms:
+                  - type: string
+                    string:
+                      type: Format
+                      fmt: "%s.112.0/20"
+          - name: subnet-data-c
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: Subnet
+              metadata:
+                labels:
+                  tier: data
+                  zone: c
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  vpcIdSelector:
+                    matchControllerRef: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.availabilityZone
+                transforms:
+                  - type: string
+                    string:
+                      type: Format
+                      fmt: "%sc"
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.network.cidrPrefix
+                toFieldPath: spec.forProvider.cidrBlock
+                transforms:
+                  - type: string
+                    string:
+                      type: Format
+                      fmt: "%s.128.0/20"
+          # Outbound access for the app subnets: one NAT gateway per zone.
+          - name: nat-address-a
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: EIP
+              metadata:
+                labels:
+                  zone: a
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  domain: vpc
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+          - name: nat-gateway-a
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: NATGateway
+              metadata:
+                labels:
+                  zone: a
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  connectivityType: public
+                  allocationIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      zone: a
+                  subnetIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      tier: public
+                      zone: a
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+          - name: nat-address-b
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: EIP
+              metadata:
+                labels:
+                  zone: b
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  domain: vpc
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+          - name: nat-gateway-b
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: NATGateway
+              metadata:
+                labels:
+                  zone: b
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  connectivityType: public
+                  allocationIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      zone: b
+                  subnetIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      tier: public
+                      zone: b
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+          - name: nat-address-c
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: EIP
+              metadata:
+                labels:
+                  zone: c
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  domain: vpc
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+          - name: nat-gateway-c
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: NATGateway
+              metadata:
+                labels:
+                  zone: c
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  connectivityType: public
+                  allocationIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      zone: c
+                  subnetIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      tier: public
+                      zone: c
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+          # Route tables: one shared by the public subnets, one per zone for app, one for data.
+          - name: route-table-public
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: RouteTable
+              metadata:
+                labels:
+                  routes: public
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  vpcIdSelector:
+                    matchControllerRef: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+          - name: route-table-app-a
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: RouteTable
+              metadata:
+                labels:
+                  routes: app-a
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  vpcIdSelector:
+                    matchControllerRef: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+          - name: route-table-app-b
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: RouteTable
+              metadata:
+                labels:
+                  routes: app-b
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  vpcIdSelector:
+                    matchControllerRef: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+          - name: route-table-app-c
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: RouteTable
+              metadata:
+                labels:
+                  routes: app-c
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  vpcIdSelector:
+                    matchControllerRef: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+          - name: route-table-data
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: RouteTable
+              metadata:
+                labels:
+                  routes: data
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  vpcIdSelector:
+                    matchControllerRef: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+          - name: route-public
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta2
+              kind: Route
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  destinationCidrBlock: 0.0.0.0/0
+                  gatewayIdSelector:
+                    matchControllerRef: true
+                  routeTableIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      routes: public
+            patches:
+              - type: PatchSet
+                patchSetName: region
+          - name: route-app-a
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta2
+              kind: Route
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  destinationCidrBlock: 0.0.0.0/0
+                  natGatewayIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      zone: a
+                  routeTableIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      routes: app-a
+            patches:
+              - type: PatchSet
+                patchSetName: region
+          - name: route-app-b
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta2
+              kind: Route
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  destinationCidrBlock: 0.0.0.0/0
+                  natGatewayIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      zone: b
+                  routeTableIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      routes: app-b
+            patches:
+              - type: PatchSet
+                patchSetName: region
+          - name: route-app-c
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta2
+              kind: Route
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  destinationCidrBlock: 0.0.0.0/0
+                  natGatewayIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      zone: c
+                  routeTableIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      routes: app-c
+            patches:
+              - type: PatchSet
+                patchSetName: region
+          - name: route-association-public-a
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: RouteTableAssociation
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  routeTableIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      routes: public
+                  subnetIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      tier: public
+                      zone: a
+            patches:
+              - type: PatchSet
+                patchSetName: region
+          - name: route-association-public-b
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: RouteTableAssociation
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  routeTableIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      routes: public
+                  subnetIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      tier: public
+                      zone: b
+            patches:
+              - type: PatchSet
+                patchSetName: region
+          - name: route-association-public-c
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: RouteTableAssociation
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  routeTableIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      routes: public
+                  subnetIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      tier: public
+                      zone: c
+            patches:
+              - type: PatchSet
+                patchSetName: region
+          - name: route-association-app-a
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: RouteTableAssociation
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  routeTableIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      routes: app-a
+                  subnetIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      tier: app
+                      zone: a
+            patches:
+              - type: PatchSet
+                patchSetName: region
+          - name: route-association-app-b
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: RouteTableAssociation
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  routeTableIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      routes: app-b
+                  subnetIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      tier: app
+                      zone: b
+            patches:
+              - type: PatchSet
+                patchSetName: region
+          - name: route-association-app-c
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: RouteTableAssociation
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  routeTableIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      routes: app-c
+                  subnetIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      tier: app
+                      zone: c
+            patches:
+              - type: PatchSet
+                patchSetName: region
+          - name: route-association-data-a
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: RouteTableAssociation
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  routeTableIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      routes: data
+                  subnetIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      tier: data
+                      zone: a
+            patches:
+              - type: PatchSet
+                patchSetName: region
+          - name: route-association-data-b
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: RouteTableAssociation
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  routeTableIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      routes: data
+                  subnetIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      tier: data
+                      zone: b
+            patches:
+              - type: PatchSet
+                patchSetName: region
+          - name: route-association-data-c
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: RouteTableAssociation
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  routeTableIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      routes: data
+                  subnetIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      tier: data
+                      zone: c
+            patches:
+              - type: PatchSet
+                patchSetName: region
+          # S3 traffic from the app subnets stays off the NAT gateways.
+          - name: s3-endpoint
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta2
+              kind: VPCEndpoint
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  vpcEndpointType: Gateway
+                  vpcIdSelector:
+                    matchControllerRef: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.serviceName
+                transforms:
+                  - type: string
+                    string:
+                      type: Format
+                      fmt: com.amazonaws.%s.s3
+          - name: s3-endpoint-routes-a
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: VPCEndpointRouteTableAssociation
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  routeTableIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      routes: app-a
+                  vpcEndpointIdSelector:
+                    matchControllerRef: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+          - name: s3-endpoint-routes-b
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: VPCEndpointRouteTableAssociation
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  routeTableIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      routes: app-b
+                  vpcEndpointIdSelector:
+                    matchControllerRef: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+          - name: s3-endpoint-routes-c
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: VPCEndpointRouteTableAssociation
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  routeTableIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      routes: app-c
+                  vpcEndpointIdSelector:
+                    matchControllerRef: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+    - step: security
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        patchSets:
+          - name: region
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.region
+          - name: tags
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: spec.forProvider.tags.platform
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.environment
+                toFieldPath: spec.forProvider.tags.environment
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.tags.team
+                toFieldPath: spec.forProvider.tags.team
+              - type: FromEnvironmentFieldPath
+                fromFieldPath: costCenter
+                toFieldPath: spec.forProvider.tags.cost-center
+          - name: retention
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.storage.retention
+                toFieldPath: spec.deletionPolicy
+                transforms:
+                  - type: map
+                    map:
+                      Retain: Orphan
+                      Delete: Delete
+        resources:
+          # Kept with the buckets and the database snapshot, which cannot be read without it.
+          - name: key
+            base:
+              apiVersion: kms.aws.upbound.io/v1beta1
+              kind: Key
+              spec:
+                forProvider:
+                  description: Encrypts the platform's data
+                  deletionWindowInDays: 30
+                  enableKeyRotation: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: PatchSet
+                patchSetName: retention
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.arn
+                toFieldPath: status.key.arn
+          - name: key-alias
+            base:
+              apiVersion: kms.aws.upbound.io/v1beta1
+              kind: Alias
+              spec:
+                forProvider:
+                  targetKeyIdSelector:
+                    matchControllerRef: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: retention
+          - name: cluster-role
+            base:
+              apiVersion: iam.aws.upbound.io/v1beta1
+              kind: Role
+              metadata:
+                labels:
+                  role: cluster
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  assumeRolePolicy: |
+                    {
+                      "Version": "2012-10-17",
+                      "Statement": [
+                        {
+                          "Effect": "Allow",
+                          "Principal": {"Service": "eks.amazonaws.com"},
+                          "Action": "sts:AssumeRole"
+                        }
+                      ]
+                    }
+            patches:
+              - type: PatchSet
+                patchSetName: tags
+          - name: cluster-policy
+            base:
+              apiVersion: iam.aws.upbound.io/v1beta1
+              kind: RolePolicyAttachment
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  policyArn: arn:aws:iam::aws:policy/AmazonEKSClusterPolicy
+                  roleSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      role: cluster
+          - name: node-role
+            base:
+              apiVersion: iam.aws.upbound.io/v1beta1
+              kind: Role
+              metadata:
+                labels:
+                  role: node
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  assumeRolePolicy: |
+                    {
+                      "Version": "2012-10-17",
+                      "Statement": [
+                        {
+                          "Effect": "Allow",
+                          "Principal": {"Service": "ec2.amazonaws.com"},
+                          "Action": "sts:AssumeRole"
+                        }
+                      ]
+                    }
+            patches:
+              - type: PatchSet
+                patchSetName: tags
+          - name: node-policy-worker
+            base:
+              apiVersion: iam.aws.upbound.io/v1beta1
+              kind: RolePolicyAttachment
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  policyArn: arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy
+                  roleSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      role: node
+          - name: node-policy-network
+            base:
+              apiVersion: iam.aws.upbound.io/v1beta1
+              kind: RolePolicyAttachment
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  policyArn: arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy
+                  roleSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      role: node
+          - name: node-policy-registry
+            base:
+              apiVersion: iam.aws.upbound.io/v1beta1
+              kind: RolePolicyAttachment
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  policyArn: arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly
+                  roleSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      role: node
+          # Only the cluster's nodes reach the data tier. The cluster step reports their security group.
+          - name: database-security-group
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: SecurityGroup
+              metadata:
+                labels:
+                  access: database
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  description: Access to the database
+                  vpcIdSelector:
+                    matchControllerRef: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+          - name: database-ingress
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: SecurityGroupRule
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  type: ingress
+                  protocol: tcp
+                  fromPort: 5432
+                  toPort: 5432
+                  securityGroupIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      access: database
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: FromCompositeFieldPath
+                fromFieldPath: status.cluster.securityGroupId
+                toFieldPath: spec.forProvider.sourceSecurityGroupId
+                policy:
+                  fromFieldPath: Required
+          - name: cache-security-group
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: SecurityGroup
+              metadata:
+                labels:
+                  access: cache
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  description: Access to the cache
+                  vpcIdSelector:
+                    matchControllerRef: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+          - name: cache-ingress
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: SecurityGroupRule
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  type: ingress
+                  protocol: tcp
+                  fromPort: 6379
+                  toPort: 6379
+                  securityGroupIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      access: cache
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: FromCompositeFieldPath
+                fromFieldPath: status.cluster.securityGroupId
+                toFieldPath: spec.forProvider.sourceSecurityGroupId
+                policy:
+                  fromFieldPath: Required
+    - step: cluster
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        patchSets:
+          - name: region
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.region
+          - name: tags
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: spec.forProvider.tags.platform
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.environment
+                toFieldPath: spec.forProvider.tags.environment
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.tags.team
+                toFieldPath: spec.forProvider.tags.team
+              - type: FromEnvironmentFieldPath
+                fromFieldPath: costCenter
+                toFieldPath: spec.forProvider.tags.cost-center
+        resources:
+          - name: cluster
+            base:
+              apiVersion: eks.aws.upbound.io/v1beta2
+              kind: Cluster
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  roleArnSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      role: cluster
+                  enabledClusterLogTypes:
+                    - api
+                    - audit
+                  encryptionConfig:
+                    provider: {}
+                    resources:
+                      - secrets
+                  vpcConfig:
+                    endpointPrivateAccess: true
+                    endpointPublicAccess: false
+                    subnetIdSelector:
+                      matchControllerRef: true
+                      matchLabels:
+                        tier: app
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromCompositeFieldPath
+                fromFieldPath: status.key.arn
+                toFieldPath: spec.forProvider.encryptionConfig.provider.keyArn
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.cluster.version
+                toFieldPath: spec.forProvider.version
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.cluster.publicEndpoint
+                toFieldPath: spec.forProvider.vpcConfig.endpointPublicAccess
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.endpoint
+                toFieldPath: status.cluster.endpoint
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.vpcConfig.clusterSecurityGroupId
+                toFieldPath: status.cluster.securityGroupId
+          - name: nodes-general
+            base:
+              apiVersion: eks.aws.upbound.io/v1beta2
+              kind: NodeGroup
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  capacityType: ON_DEMAND
+                  clusterNameSelector:
+                    matchControllerRef: true
+                  nodeRoleArnSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      role: node
+                  subnetIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      tier: app
+                  labels:
+                    workload: general
+                  instanceTypes:
+                    - m6i.large
+                  scalingConfig:
+                    desiredSize: 3
+                    minSize: 3
+                    maxSize: 6
+                  updateConfig:
+                    maxUnavailablePercentage: 25
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromEnvironmentFieldPath
+                fromFieldPath: nodeType
+                toFieldPath: spec.forProvider.instanceTypes[0]
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.cluster.minNodes
+                toFieldPath: spec.forProvider.scalingConfig.minSize
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.cluster.minNodes
+                toFieldPath: spec.forProvider.scalingConfig.desiredSize
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.cluster.maxNodes
+                toFieldPath: spec.forProvider.scalingConfig.maxSize
+          - name: nodes-batch
+            base:
+              apiVersion: eks.aws.upbound.io/v1beta2
+              kind: NodeGroup
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  capacityType: SPOT
+                  clusterNameSelector:
+                    matchControllerRef: true
+                  nodeRoleArnSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      role: node
+                  subnetIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      tier: app
+                  labels:
+                    workload: batch
+                  instanceTypes:
+                    - m6i.large
+                    - m5.large
+                    - m5a.large
+                  scalingConfig:
+                    desiredSize: 0
+                    minSize: 0
+                    maxSize: 6
+                  taint:
+                    - key: workload
+                      value: batch
+                      effect: NO_SCHEDULE
+                  updateConfig:
+                    maxUnavailablePercentage: 25
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.cluster.maxNodes
+                toFieldPath: spec.forProvider.scalingConfig.maxSize
+                transforms:
+                  - type: math
+                    math:
+                      type: Multiply
+                      multiply: 2
+          - name: addon-vpc-cni
+            base:
+              apiVersion: eks.aws.upbound.io/v1beta1
+              kind: Addon
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  addonName: vpc-cni
+                  clusterNameSelector:
+                    matchControllerRef: true
+                  resolveConflictsOnCreate: OVERWRITE
+                  resolveConflictsOnUpdate: OVERWRITE
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+          - name: addon-coredns
+            base:
+              apiVersion: eks.aws.upbound.io/v1beta1
+              kind: Addon
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  addonName: coredns
+                  clusterNameSelector:
+                    matchControllerRef: true
+                  resolveConflictsOnCreate: OVERWRITE
+                  resolveConflictsOnUpdate: OVERWRITE
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+          - name: addon-kube-proxy
+            base:
+              apiVersion: eks.aws.upbound.io/v1beta1
+              kind: Addon
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  addonName: kube-proxy
+                  clusterNameSelector:
+                    matchControllerRef: true
+                  resolveConflictsOnCreate: OVERWRITE
+                  resolveConflictsOnUpdate: OVERWRITE
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+    - step: data
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        patchSets:
+          - name: region
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.region
+          - name: tags
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: spec.forProvider.tags.platform
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.environment
+                toFieldPath: spec.forProvider.tags.environment
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.tags.team
+                toFieldPath: spec.forProvider.tags.team
+              - type: FromEnvironmentFieldPath
+                fromFieldPath: costCenter
+                toFieldPath: spec.forProvider.tags.cost-center
+          - name: retention
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.storage.retention
+                toFieldPath: spec.deletionPolicy
+                transforms:
+                  - type: map
+                    map:
+                      Retain: Orphan
+                      Delete: Delete
+        resources:
+          - name: database-subnets
+            base:
+              apiVersion: rds.aws.upbound.io/v1beta1
+              kind: SubnetGroup
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  description: Data subnets
+                  subnetIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      tier: data
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+          - name: database-parameters
+            base:
+              apiVersion: rds.aws.upbound.io/v1beta1
+              kind: ParameterGroup
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  description: Log slow statements and require TLS
+                  parameter:
+                    - name: log_min_duration_statement
+                      value: "500"
+                    - name: rds.force_ssl
+                      value: "1"
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.database.version
+                toFieldPath: spec.forProvider.family
+                transforms:
+                  - type: string
+                    string:
+                      type: Format
+                      fmt: postgres%s
+          # Deleted with the platform, because it would block the deletion of its network. The final snapshot
+          # keeps the data.
+          - name: database
+            base:
+              apiVersion: rds.aws.upbound.io/v1beta3
+              kind: Instance
+              metadata:
+                labels:
+                  database: primary
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  engine: postgres
+                  instanceClass: db.t4g.medium
+                  username: platform
+                  manageMasterUserPassword: true
+                  storageType: gp3
+                  storageEncrypted: true
+                  kmsKeyIdSelector:
+                    matchControllerRef: true
+                  dbSubnetGroupNameSelector:
+                    matchControllerRef: true
+                  parameterGroupNameSelector:
+                    matchControllerRef: true
+                  vpcSecurityGroupIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      access: database
+                  backupRetentionPeriod: 14
+                  enabledCloudwatchLogsExports:
+                    - postgresql
+                  publiclyAccessible: false
+                  skipFinalSnapshot: false
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.database.version
+                toFieldPath: spec.forProvider.engineVersion
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.database.storageGb
+                toFieldPath: spec.forProvider.allocatedStorage
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.database.highAvailability
+                toFieldPath: spec.forProvider.multiAz
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: spec.forProvider.finalSnapshotIdentifier
+                transforms:
+                  - type: string
+                    string:
+                      type: Format
+                      fmt: "%s-final"
+              - type: FromEnvironmentFieldPath
+                fromFieldPath: databaseClass
+                toFieldPath: spec.forProvider.instanceClass
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.address
+                toFieldPath: status.database.endpoint
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.identifier
+                toFieldPath: status.database.identifier
+          - name: database-replica
+            base:
+              apiVersion: rds.aws.upbound.io/v1beta3
+              kind: Instance
+              metadata:
+                labels:
+                  database: replica
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  instanceClass: db.t4g.medium
+                  replicateSourceDbSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      database: primary
+                  storageEncrypted: true
+                  vpcSecurityGroupIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      access: database
+                  publiclyAccessible: false
+                  skipFinalSnapshot: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromEnvironmentFieldPath
+                fromFieldPath: databaseClass
+                toFieldPath: spec.forProvider.instanceClass
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.address
+                toFieldPath: status.database.replicaEndpoint
+          - name: cache-subnets
+            base:
+              apiVersion: elasticache.aws.upbound.io/v1beta1
+              kind: SubnetGroup
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  description: Data subnets
+                  subnetIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      tier: data
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+          - name: cache
+            base:
+              apiVersion: elasticache.aws.upbound.io/v1beta2
+              kind: ReplicationGroup
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  description: Platform cache
+                  engine: valkey
+                  engineVersion: "8.0"
+                  nodeType: cache.t4g.small
+                  numCacheClusters: 2
+                  automaticFailoverEnabled: true
+                  multiAzEnabled: true
+                  atRestEncryptionEnabled: "true"
+                  transitEncryptionEnabled: true
+                  kmsKeyIdSelector:
+                    matchControllerRef: true
+                  port: 6379
+                  subnetGroupNameSelector:
+                    matchControllerRef: true
+                  securityGroupIdSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      access: cache
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromEnvironmentFieldPath
+                fromFieldPath: cacheType
+                toFieldPath: spec.forProvider.nodeType
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.cache.replicas
+                toFieldPath: spec.forProvider.numCacheClusters
+                transforms:
+                  - type: math
+                    math:
+                      type: ClampMin
+                      clampMin: 2
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.primaryEndpointAddress
+                toFieldPath: status.cache.endpoint
+          # Files the applications serve.
+          - name: bucket-assets
+            base:
+              apiVersion: s3.aws.upbound.io/v1beta2
+              kind: Bucket
+              metadata:
+                labels:
+                  bucket: assets
+              spec:
+                forProvider: {}
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: PatchSet
+                patchSetName: retention
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.id
+                toFieldPath: status.storage.assetsBucket
+          - name: bucket-assets-versioning
+            base:
+              apiVersion: s3.aws.upbound.io/v1beta2
+              kind: BucketVersioning
+              spec:
+                forProvider:
+                  bucketSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      bucket: assets
+                  versioningConfiguration:
+                    status: Enabled
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: retention
+          - name: bucket-assets-encryption
+            base:
+              apiVersion: s3.aws.upbound.io/v1beta2
+              kind: BucketServerSideEncryptionConfiguration
+              spec:
+                forProvider:
+                  bucketSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      bucket: assets
+                  rule:
+                    - applyServerSideEncryptionByDefault:
+                        sseAlgorithm: aws:kms
+                        kmsMasterKeyIdSelector:
+                          matchControllerRef: true
+                      bucketKeyEnabled: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: retention
+          - name: bucket-assets-public-access
+            base:
+              apiVersion: s3.aws.upbound.io/v1beta1
+              kind: BucketPublicAccessBlock
+              spec:
+                forProvider:
+                  bucketSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      bucket: assets
+                  blockPublicAcls: true
+                  blockPublicPolicy: true
+                  ignorePublicAcls: true
+                  restrictPublicBuckets: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: retention
+          # Exported logs.
+          - name: bucket-logs
+            base:
+              apiVersion: s3.aws.upbound.io/v1beta2
+              kind: Bucket
+              metadata:
+                labels:
+                  bucket: logs
+              spec:
+                forProvider: {}
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: PatchSet
+                patchSetName: retention
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.id
+                toFieldPath: status.storage.logsBucket
+          - name: bucket-logs-versioning
+            base:
+              apiVersion: s3.aws.upbound.io/v1beta2
+              kind: BucketVersioning
+              spec:
+                forProvider:
+                  bucketSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      bucket: logs
+                  versioningConfiguration:
+                    status: Enabled
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: retention
+          - name: bucket-logs-encryption
+            base:
+              apiVersion: s3.aws.upbound.io/v1beta2
+              kind: BucketServerSideEncryptionConfiguration
+              spec:
+                forProvider:
+                  bucketSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      bucket: logs
+                  rule:
+                    - applyServerSideEncryptionByDefault:
+                        sseAlgorithm: aws:kms
+                        kmsMasterKeyIdSelector:
+                          matchControllerRef: true
+                      bucketKeyEnabled: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: retention
+          - name: bucket-logs-public-access
+            base:
+              apiVersion: s3.aws.upbound.io/v1beta1
+              kind: BucketPublicAccessBlock
+              spec:
+                forProvider:
+                  bucketSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      bucket: logs
+                  blockPublicAcls: true
+                  blockPublicPolicy: true
+                  ignorePublicAcls: true
+                  restrictPublicBuckets: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: retention
+    - step: operations
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        patchSets:
+          - name: region
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.region
+          - name: tags
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: spec.forProvider.tags.platform
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.environment
+                toFieldPath: spec.forProvider.tags.environment
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.tags.team
+                toFieldPath: spec.forProvider.tags.team
+              - type: FromEnvironmentFieldPath
+                fromFieldPath: costCenter
+                toFieldPath: spec.forProvider.tags.cost-center
+        resources:
+          - name: dead-letter-queue
+            base:
+              apiVersion: sqs.aws.upbound.io/v1beta1
+              kind: Queue
+              metadata:
+                labels:
+                  queue: dead-letter
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  messageRetentionSeconds: 1209600
+                  sqsManagedSseEnabled: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.arn
+                toFieldPath: status.queue.deadLetterArn
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.name
+                toFieldPath: status.queue.deadLetterName
+          # Waits for the dead-letter queue: its address reaches this queue through the composite's status.
+          - name: queue
+            base:
+              apiVersion: sqs.aws.upbound.io/v1beta1
+              kind: Queue
+              metadata:
+                labels:
+                  queue: jobs
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  visibilityTimeoutSeconds: 120
+                  receiveWaitTimeSeconds: 20
+                  sqsManagedSseEnabled: true
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: CombineFromComposite
+                combine:
+                  variables:
+                    - fromFieldPath: status.queue.deadLetterArn
+                    - fromFieldPath: spec.queue.maxReceives
+                  strategy: string
+                  string:
+                    fmt: "{\"deadLetterTargetArn\": \"%s\", \"maxReceiveCount\": %d}"
+                toFieldPath: spec.forProvider.redrivePolicy
+                policy:
+                  fromFieldPath: Required
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.url
+                toFieldPath: status.queue.url
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.name
+                toFieldPath: status.queue.name
+          - name: alerts
+            base:
+              apiVersion: sns.aws.upbound.io/v1beta1
+              kind: Topic
+              metadata:
+                labels:
+                  topic: alerts
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  displayName: Platform alerts
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.arn
+                toFieldPath: status.alerts.topicArn
+          - name: alerts-email
+            base:
+              apiVersion: sns.aws.upbound.io/v1beta1
+              kind: TopicSubscription
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  protocol: email
+                  topicArnSelector:
+                    matchControllerRef: true
+                    matchLabels:
+                      topic: alerts
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.alerts.email
+                toFieldPath: spec.forProvider.endpoint
+                policy:
+                  fromFieldPath: Required
+          - name: log-group-application
+            base:
+              apiVersion: cloudwatchlogs.aws.upbound.io/v1beta1
+              kind: Group
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  retentionInDays: 30
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromEnvironmentFieldPath
+                fromFieldPath: logRetentionDays
+                toFieldPath: spec.forProvider.retentionInDays
+          - name: log-group-ingress
+            base:
+              apiVersion: cloudwatchlogs.aws.upbound.io/v1beta1
+              kind: Group
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  retentionInDays: 30
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromEnvironmentFieldPath
+                fromFieldPath: logRetentionDays
+                toFieldPath: spec.forProvider.retentionInDays
+          - name: alarm-database-cpu
+            base:
+              apiVersion: cloudwatch.aws.upbound.io/v1beta2
+              kind: MetricAlarm
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  alarmDescription: Database CPU above 80% for 15 minutes
+                  namespace: AWS/RDS
+                  metricName: CPUUtilization
+                  statistic: Average
+                  comparisonOperator: GreaterThanThreshold
+                  threshold: 80
+                  period: 300
+                  evaluationPeriods: 3
+                  treatMissingData: notBreaching
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromCompositeFieldPath
+                fromFieldPath: status.database.identifier
+                toFieldPath: spec.forProvider.dimensions.DBInstanceIdentifier
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: status.alerts.topicArn
+                toFieldPath: spec.forProvider.alarmActions[0]
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: status.alerts.topicArn
+                toFieldPath: spec.forProvider.okActions[0]
+                policy:
+                  fromFieldPath: Required
+          - name: alarm-database-storage
+            base:
+              apiVersion: cloudwatch.aws.upbound.io/v1beta2
+              kind: MetricAlarm
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  alarmDescription: Less than 5 GiB of database storage left
+                  namespace: AWS/RDS
+                  metricName: FreeStorageSpace
+                  statistic: Average
+                  comparisonOperator: LessThanThreshold
+                  threshold: 5368709120
+                  period: 300
+                  evaluationPeriods: 3
+                  treatMissingData: notBreaching
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromCompositeFieldPath
+                fromFieldPath: status.database.identifier
+                toFieldPath: spec.forProvider.dimensions.DBInstanceIdentifier
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: status.alerts.topicArn
+                toFieldPath: spec.forProvider.alarmActions[0]
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: status.alerts.topicArn
+                toFieldPath: spec.forProvider.okActions[0]
+                policy:
+                  fromFieldPath: Required
+          - name: alarm-queue-age
+            base:
+              apiVersion: cloudwatch.aws.upbound.io/v1beta2
+              kind: MetricAlarm
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  alarmDescription: Jobs wait for more than 15 minutes
+                  namespace: AWS/SQS
+                  metricName: ApproximateAgeOfOldestMessage
+                  statistic: Maximum
+                  comparisonOperator: GreaterThanThreshold
+                  threshold: 900
+                  period: 300
+                  evaluationPeriods: 3
+                  treatMissingData: notBreaching
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromCompositeFieldPath
+                fromFieldPath: status.queue.name
+                toFieldPath: spec.forProvider.dimensions.QueueName
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: status.alerts.topicArn
+                toFieldPath: spec.forProvider.alarmActions[0]
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: status.alerts.topicArn
+                toFieldPath: spec.forProvider.okActions[0]
+                policy:
+                  fromFieldPath: Required
+          - name: alarm-dead-letters
+            base:
+              apiVersion: cloudwatch.aws.upbound.io/v1beta2
+              kind: MetricAlarm
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  alarmDescription: Jobs failed repeatedly
+                  namespace: AWS/SQS
+                  metricName: ApproximateNumberOfMessagesVisible
+                  statistic: Maximum
+                  comparisonOperator: GreaterThanThreshold
+                  threshold: 0
+                  period: 300
+                  evaluationPeriods: 3
+                  treatMissingData: notBreaching
+            patches:
+              - type: PatchSet
+                patchSetName: region
+              - type: PatchSet
+                patchSetName: tags
+              - type: FromCompositeFieldPath
+                fromFieldPath: status.queue.deadLetterName
+                toFieldPath: spec.forProvider.dimensions.QueueName
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: status.alerts.topicArn
+                toFieldPath: spec.forProvider.alarmActions[0]
+                policy:
+                  fromFieldPath: Required
+              - type: FromCompositeFieldPath
+                fromFieldPath: status.alerts.topicArn
+                toFieldPath: spec.forProvider.okActions[0]
+                policy:
+                  fromFieldPath: Required
+    - step: auto-ready
+      functionRef:
+        name: function-auto-ready
