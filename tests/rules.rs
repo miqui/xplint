@@ -170,3 +170,188 @@ fn engine_output_is_sorted_by_file_then_line() {
         .windows(2)
         .all(|w| (&w[0].file, w[0].line) <= (&w[1].file, w[1].line)));
 }
+
+/// (path, message) of one rule's findings, in report order.
+fn findings(file: &str, rule: &str) -> Vec<(String, String)> {
+    lint(file, rule)
+        .into_iter()
+        .map(|d| (d.path, d.message))
+        .collect()
+}
+
+fn assert_findings(file: &str, rule: &str, want: &[(&str, &str)]) {
+    let got = findings(file, rule);
+    assert_eq!(got.len(), want.len(), "{file}: {got:#?}");
+    for ((path, message), (want_path, want_text)) in got.iter().zip(want) {
+        assert_eq!(path, want_path, "{file}: {message}");
+        assert!(message.contains(want_text), "{file}: {message}");
+    }
+}
+
+#[test]
+fn deletion_policy_ignores_resources_that_are_not_managed_resources() {
+    assert_findings(
+        "composition-missing-deletion-policy.not-managed.pass.yaml",
+        "composition-missing-deletion-policy",
+        &[],
+    );
+}
+
+#[test]
+fn deletion_policy_may_come_from_a_patch() {
+    assert_findings(
+        "composition-missing-deletion-policy.patched.pass.yaml",
+        "composition-missing-deletion-policy",
+        &[],
+    );
+}
+
+#[test]
+fn deletion_policy_still_flags_managed_resources_without_one() {
+    assert_findings(
+        "composition-missing-deletion-policy.still-missing.fail.yaml",
+        "composition-missing-deletion-policy",
+        &[
+            (
+                "spec.pipeline[0].input.resources[0].base.spec",
+                "'other-patch' sets neither",
+            ),
+            (
+                "spec.pipeline[0].input.resources[1].base",
+                "'empty-base' sets neither",
+            ),
+            (
+                "spec.pipeline[0].input.resources[2].base.spec",
+                "'other-provider' sets neither",
+            ),
+            (
+                "spec.pipeline[0].input.resources[3].base.spec",
+                "'null-policy' sets neither",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn deletion_policy_does_not_exist_on_namespaced_managed_resources() {
+    assert_findings(
+        "composition-missing-deletion-policy.namespaced.fail.yaml",
+        "composition-missing-deletion-policy",
+        &[
+            (
+                "spec.pipeline[0].input.resources[1].base.spec.deletionPolicy",
+                "'in-base' has no deletionPolicy field",
+            ),
+            (
+                "spec.pipeline[0].input.resources[2].patches[0]",
+                "'in-patch' has no deletionPolicy field",
+            ),
+            (
+                "spec.pipeline[0].input.resources[3].base.spec",
+                "'neither' does not set managementPolicies",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn patch_path_reserved_fields_depend_on_the_xrd_scope() {
+    let r = "patch-path-not-in-xrd";
+    assert_findings("patch-path-not-in-xrd.legacy-reserved.pass.yaml", r, &[]);
+    let p = |n: usize| format!("spec.pipeline[0].input.resources[0].patches[{n}].fromFieldPath");
+    assert_findings(
+        "patch-path-not-in-xrd.legacy-reserved-on-v2.fail.yaml",
+        r,
+        &[
+            (&p(0), "'spec.claimRef.namespace'"),
+            (&p(1), "only legacy (v1) composite resources have it"),
+            (&p(2), "'status.connectionDetails.lastPublishedTime'"),
+        ],
+    );
+    assert_findings(
+        "patch-path-not-in-xrd.v2-reserved-on-v1.fail.yaml",
+        r,
+        &[
+            (&p(0), "only v2 composite resources have it"),
+            (&p(1), "'status.crossplane.deletionPolicy'"),
+        ],
+    );
+}
+
+#[test]
+fn patch_path_checks_environment_patches() {
+    let r = "patch-path-not-in-xrd";
+    assert_findings("patch-path-not-in-xrd.environment.pass.yaml", r, &[]);
+    assert_findings(
+        "patch-path-not-in-xrd.environment.fail.yaml",
+        r,
+        &[
+            (
+                "spec.pipeline[0].input.environment.patches[0].fromFieldPath",
+                "'spec.sizee'",
+            ),
+            (
+                "spec.pipeline[0].input.environment.patches[1].toFieldPath",
+                "'status.arnn'",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn patch_path_uses_from_field_path_when_to_field_path_is_omitted() {
+    let r = "patch-path-not-in-xrd";
+    assert_findings("patch-path-not-in-xrd.default-to-path.pass.yaml", r, &[]);
+    assert_findings(
+        "patch-path-not-in-xrd.default-to-path.fail.yaml",
+        r,
+        &[(
+            "spec.pipeline[0].input.resources[0].patches[0].fromFieldPath",
+            "'status.atProvider.arn'",
+        )],
+    );
+}
+
+#[test]
+fn patch_path_flags_malformed_paths() {
+    let p = |n: usize| format!("spec.pipeline[0].input.resources[0].patches[{n}].fromFieldPath");
+    assert_findings(
+        "patch-path-not-in-xrd.malformed.fail.yaml",
+        "patch-path-not-in-xrd",
+        &[
+            (&p(0), "'spec..size' is not a valid field path"),
+            (&p(1), "'spec.size[' is not a valid field path"),
+            (&p(2), "'spec.size.' is not a valid field path"),
+        ],
+    );
+}
+
+#[test]
+fn patch_path_flags_a_version_the_xrd_does_not_define() {
+    assert_findings(
+        "patch-path-not-in-xrd.unknown-version.fail.yaml",
+        "patch-path-not-in-xrd",
+        &[("spec.compositeTypeRef.apiVersion", "'v1beta1'")],
+    );
+}
+
+#[test]
+fn composition_missing_function_flags_step_with_both_references() {
+    assert_findings(
+        "composition-missing-function.both-refs.fail.yaml",
+        "composition-missing-function",
+        &[("spec.pipeline[0]", "sets both functionRef and function")],
+    );
+}
+
+#[test]
+fn composition_missing_function_requires_a_digest_reference() {
+    assert_findings(
+        "composition-missing-function.not-a-digest.fail.yaml",
+        "composition-missing-function",
+        &[
+            ("spec.pipeline[0].function", "'by-tag'"),
+            ("spec.pipeline[1].function", "'no-registry'"),
+        ],
+    );
+}

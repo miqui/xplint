@@ -224,6 +224,47 @@ impl Indexer {
     }
 }
 
+/// Check `s` against Crossplane's field path syntax (the lexer in
+/// crossplane-runtime `pkg/fieldpath`); the error says what is wrong and where.
+/// Wildcards (`[*]`) are valid syntax.
+pub fn check_field_path(s: &str) -> Result<(), String> {
+    let b = s.as_bytes();
+    if b.is_empty() {
+        return Err("it is empty".to_string());
+    }
+    let unexpected = |i: usize| Err(format!("unexpected '{}' at position {i}", b[i] as char));
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'.' => {
+                if i == 0 || i == b.len() - 1 {
+                    return unexpected(i);
+                }
+                if matches!(b[i + 1], b'.' | b'[') {
+                    return unexpected(i + 1);
+                }
+                i += 1;
+            }
+            b']' => return unexpected(i),
+            b'[' => {
+                let inner = &s[i + 1..];
+                let Some(end) = inner.find(']') else {
+                    return Err(format!("unterminated '[' at position {i}"));
+                };
+                if end == 0 {
+                    return unexpected(i + 1);
+                }
+                if let Some(nested) = inner[..end].find('[') {
+                    return unexpected(i + 1 + nested);
+                }
+                i += end + 2;
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(())
+}
+
 /// Parse a Crossplane field path like `spec.items[0].name` or `a["b.c"]`.
 /// Returns `None` for syntax this parser does not understand (e.g. `[*]`).
 pub fn parse_field_path(s: &str) -> Option<Vec<Seg>> {
@@ -383,5 +424,34 @@ spec:
         assert_eq!(parse_field_path("spec.items[*]"), None);
         assert_eq!(parse_field_path(""), None);
         assert_eq!(parse_field_path("a..b"), None);
+    }
+
+    #[test]
+    fn checks_field_path_syntax() {
+        for ok in [
+            "spec",
+            "spec.a[0].b",
+            "spec.a[0][1]",
+            "spec.a[*].b",
+            "metadata.annotations[crossplane.io/external-name]",
+            "metadata.labels[\"a.b\"]",
+            "spec.été[é].x",
+        ] {
+            assert_eq!(check_field_path(ok), Ok(()), "{ok}");
+        }
+        for (bad, why) in [
+            ("", "empty"),
+            (".spec", "'.' at position 0"),
+            ("spec.", "'.' at position 4"),
+            ("spec..size", "'.' at position 5"),
+            ("spec.[0]", "'[' at position 5"),
+            ("spec.a]", "']' at position 6"),
+            ("spec.a[", "unterminated '[' at position 6"),
+            ("spec.a[]", "']' at position 7"),
+            ("spec.a[b[0]]", "'[' at position 8"),
+        ] {
+            let e = check_field_path(bad).unwrap_err();
+            assert!(e.contains(why), "{bad}: {e}");
+        }
     }
 }

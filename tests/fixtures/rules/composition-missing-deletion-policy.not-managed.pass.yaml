@@ -1,0 +1,43 @@
+# None of these are managed resources, so none has a deletionPolicy field.
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: db
+spec:
+  compositeTypeRef:
+    apiVersion: example.org/v1alpha1
+    kind: XDatabase
+  mode: Pipeline
+  pipeline:
+    - step: patch-and-transform
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: config
+            base:
+              apiVersion: v1
+              kind: ConfigMap
+              data:
+                key: value
+          - name: app
+            base:
+              apiVersion: apps/v1
+              kind: Deployment
+              spec:
+                replicas: 1
+          - name: provider-config
+            base:
+              apiVersion: aws.upbound.io/v1beta1
+              kind: ProviderConfig
+              spec:
+                credentials:
+                  source: IRSA
+          - name: nested-composite
+            base:
+              apiVersion: example.org/v1alpha1
+              kind: XNetwork
+              spec:
+                size: small
