@@ -15,6 +15,7 @@
                 "text": "XRD spec field listed in required has no schema default"
               },
               "defaultConfiguration": {
+                "enabled": false,
                 "level": "warning"
               }
             },
@@ -124,26 +125,6 @@
                 },
                 "region": {
                   "startLine": 60
-                }
-              }
-            }
-          ]
-        },
-        {
-          "ruleId": "xrd-required-without-default",
-          "ruleIndex": 0,
-          "level": "warning",
-          "message": {
-            "text": "field 'spec.region' is required but has no default"
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "examples/violations/required-without-default/xrd.yaml"
-                },
-                "region": {
-                  "startLine": 22
                 }
               }
             }

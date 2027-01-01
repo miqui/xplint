@@ -15,6 +15,7 @@
                 "text": "XRD spec field listed in required has no schema default"
               },
               "defaultConfiguration": {
+                "enabled": false,
                 "level": "warning"
               }
             },

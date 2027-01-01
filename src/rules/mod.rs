@@ -20,7 +20,7 @@ use std::path::Path;
 /// Which pack a rule belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Pack {
-    /// Provider-neutral; always on, never disabled by pack toggles.
+    /// Provider-neutral; applies to every document, never disabled by pack toggles.
     Core,
     Aws,
     Gcp,
@@ -138,6 +138,11 @@ pub trait Rule {
     /// One-line description of what the rule checks (SARIF `shortDescription`).
     fn description(&self) -> &'static str;
     fn severity(&self) -> Severity;
+    /// Does the rule run without being named in the config? Rules that are a matter
+    /// of taste return `false`; giving them a severity under `rules:` turns them on.
+    fn on_by_default(&self) -> bool {
+        true
+    }
     /// Pack this rule is tagged with; defaults to core.
     fn pack(&self) -> Pack {
         Pack::Core
@@ -156,6 +161,7 @@ pub struct RuleMeta {
     pub description: &'static str,
     /// Default severity (before config overrides).
     pub severity: Severity,
+    pub on_by_default: bool,
 }
 
 /// Runs registered rules over a corpus.
@@ -163,6 +169,8 @@ pub struct RuleMeta {
 pub struct Engine {
     rules: Vec<Box<dyn Rule>>,
     disabled_packs: BTreeSet<Pack>,
+    /// Ids of rules turned on although they are off by default.
+    enabled_rules: BTreeSet<String>,
 }
 
 impl Engine {
@@ -191,6 +199,11 @@ impl Engine {
         }
     }
 
+    /// Turn on a rule that is off by default. No effect on other rules.
+    pub fn enable_rule(&mut self, id: &str) {
+        self.enabled_rules.insert(id.to_string());
+    }
+
     /// Metadata of every registered rule, in registration order.
     pub fn rule_metadata(&self) -> Vec<RuleMeta> {
         self.rules()
@@ -198,6 +211,7 @@ impl Engine {
                 id: r.id(),
                 description: r.description(),
                 severity: r.severity(),
+                on_by_default: r.on_by_default(),
             })
             .collect()
     }
@@ -206,10 +220,14 @@ impl Engine {
         self.rules.iter().map(|r| r.as_ref())
     }
 
-    /// Does `rule` apply to this document? Core: always. Pack: the pack must not
+    /// Does `rule` apply to this document? Never if it is off by default and has not
+    /// been turned on. Otherwise, core: always. Pack: the pack must not
     /// be disabled, and the document's API group (any version) must belong to the
     /// pack and its kind must be in the rule's kind list.
     pub fn applies(&self, rule: &dyn Rule, doc: &Document) -> bool {
+        if !rule.on_by_default() && !self.enabled_rules.contains(rule.id()) {
+            return false;
+        }
         let pack = rule.pack();
         if pack == Pack::Core {
             return true;

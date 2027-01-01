@@ -1,4 +1,7 @@
 //! `xrd-required-without-default`: a `required` spec field without a schema default.
+//!
+//! Off by default. Requiring a field without a default is the normal way to make
+//! the user decide, so this is a policy some teams choose, not a mistake in general.
 
 use super::{Doc, Rule};
 use crate::diagnostic::{Diagnostic, Severity};
@@ -19,6 +22,9 @@ impl Rule for XrdRequiredWithoutDefault {
     }
     fn severity(&self) -> Severity {
         Severity::Warning
+    }
+    fn on_by_default(&self) -> bool {
+        false
     }
     fn check(&self, doc: &Doc) -> Vec<Diagnostic> {
         let Resource::Xrd(xrd) = &doc.document.resource else {
