@@ -1,0 +1,108 @@
+# A Linux Function App on a consumption plan. The plan is matched by controller reference; the
+# storage account key comes from a Secret.
+apiVersion: apiextensions.crossplane.io/v1
+kind: CompositeResourceDefinition
+metadata:
+  name: xfunctionapps.serverless.azure.example.org
+spec:
+  group: serverless.azure.example.org
+  names:
+    kind: XFunctionApp
+    plural: xfunctionapps
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required:
+                - location
+              properties:
+                location:
+                  type: string
+                  default: eastus
+                settings:
+                  type: object
+                  additionalProperties:
+                    type: string
+            status:
+              type: object
+              properties:
+                hostname:
+                  type: string
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-patch-and-transform
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-patch-and-transform:v0.8.2
+---
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: azure-serverless
+spec:
+  compositeTypeRef:
+    apiVersion: serverless.azure.example.org/v1alpha1
+    kind: XFunctionApp
+  mode: Pipeline
+  pipeline:
+    - step: patch-and-transform
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: plan
+            base:
+              apiVersion: web.azure.upbound.io/v1beta1
+              kind: ServicePlan
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  location: eastus
+                  resourceGroupName: platform
+                  osType: Linux
+                  skuName: Y1
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.location
+                toFieldPath: spec.forProvider.location
+          - name: function-app
+            base:
+              apiVersion: web.azure.upbound.io/v1beta2
+              kind: LinuxFunctionApp
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  location: eastus
+                  resourceGroupName: platform
+                  servicePlanIdSelector:
+                    matchControllerRef: true
+                  storageAccountName: examplefunctions
+                  storageAccountAccessKeySecretRef:
+                    name: function-storage
+                    namespace: crossplane-system
+                    key: primary_access_key
+                  siteConfig:
+                    applicationStack:
+                      pythonVersion: "3.12"
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: spec.forProvider.name
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.location
+                toFieldPath: spec.forProvider.location
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.settings
+                toFieldPath: spec.forProvider.appSettings
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.defaultHostname
+                toFieldPath: status.hostname

@@ -17,10 +17,31 @@ across every loaded file), so names are unique per set.
 | `violations/patch-path-not-in-xrd/database.yaml` | `patch-path-not-in-xrd` | error | 56 | `fromFieldPath: spec.sizee` is not in the XRD schema |
 | `violations/patch-path-not-in-xrd/database.yaml` | `patch-path-not-in-xrd` | error | 60 | `toFieldPath: status.endpoint` (on the composite) is not in the XRD schema |
 
-Try it (`cargo build` first, or use `cargo run --`):
+## Passing examples by provider
+
+`clean/aws/`, `clean/gcp/` and `clean/azure/` hold the same seven scenarios, each
+using that provider's own resources:
+
+| File | Shows | AWS | GCP | Azure |
+|---|---|---|---|---|
+| `namespaced-v2.yaml` | v2 XRD with `scope: Namespaced`, a namespaced (`.m.`) managed resource with `managementPolicies`, patches on `status` and `spec.crossplane` | S3 Bucket | Storage Bucket | Storage Account |
+| `patch-types.yaml` | `patchSets`, `CombineFromComposite`, `CombineToComposite`, array index, map key and free-form object paths | EC2 Subnet | Compute Subnetwork | VirtualNetwork |
+| `multi-version.yaml` | two XRD versions; the patched field exists only in the one the Composition uses | ElastiCache Cluster | Redis Instance | RedisCache |
+| `multi-step.yaml` | two pipeline steps, the second without `input` | S3 Bucket | Storage Bucket | ResourceGroup |
+| `split-files/` | XRD, Composition and Function in separate files | SQS Queue | Pub/Sub Topic | Service Bus Queue |
+| `serverless.yaml` | two linked resources, outputs copied to the composite's `status` | Lambda Function, IAM Role | Cloud Run Service, Service Account | Linux Function App, Service Plan |
+| `database.yaml` | PostgreSQL with `deletionPolicy: Orphan`, so the data outlives the composite | RDS Instance, Subnet Group | Cloud SQL Instance, Database | Flexible Server, Database |
+
+`clean/inline-ignore/xrd.yaml` uses no provider: it has a required field with no
+sensible default, suppressed by an inline `# xplint-ignore` comment.
+
+## Try it
+
+Run these from the repo root (`cargo build` first, or use `cargo run --`):
 
 ```
 xplint examples/clean        # exit 0, no output
+xplint examples/clean/gcp    # one provider only
 xplint examples              # exit 1: 3 errors, 2 warnings (the table above)
 xplint examples --format json
 ```
@@ -32,5 +53,7 @@ To see the other CLI features, copy a set and add a `.xplint.yaml`
 Notes:
 - `managementPolicies` set explicitly counts as satisfying
   `composition-missing-deletion-policy` (see the rule's docs in the source).
+- xplint does not look inside function-go-templating templates, so the resource
+  in `multi-step.yaml` is not checked.
 - `patch-path-not-in-xrd` checks only the composite side of a patch; paths on
   the composed resource are not validated.

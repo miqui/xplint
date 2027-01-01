@@ -1,0 +1,109 @@
+# A Cloud Run service and its service account. The account email travels through the composite's
+# status; the Required policy holds the service back until it is known.
+apiVersion: apiextensions.crossplane.io/v1
+kind: CompositeResourceDefinition
+metadata:
+  name: xservices.serverless.gcp.example.org
+spec:
+  group: serverless.gcp.example.org
+  names:
+    kind: XService
+    plural: xservices
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required:
+                - region
+              properties:
+                region:
+                  type: string
+                  default: us-central1
+                image:
+                  type: string
+                  default: us-docker.pkg.dev/cloudrun/container/hello
+                maxInstances:
+                  type: integer
+                  default: 3
+            status:
+              type: object
+              properties:
+                serviceAccount:
+                  type: string
+                uri:
+                  type: string
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-patch-and-transform
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-patch-and-transform:v0.8.2
+---
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: gcp-serverless
+spec:
+  compositeTypeRef:
+    apiVersion: serverless.gcp.example.org/v1alpha1
+    kind: XService
+  mode: Pipeline
+  pipeline:
+    - step: patch-and-transform
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: service-account
+            base:
+              apiVersion: cloudplatform.gcp.upbound.io/v1beta1
+              kind: ServiceAccount
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  displayName: Cloud Run runtime
+            patches:
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.email
+                toFieldPath: status.serviceAccount
+          - name: service
+            base:
+              apiVersion: cloudrun.gcp.upbound.io/v1beta2
+              kind: V2Service
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  location: us-central1
+                  deletionProtection: false
+                  template:
+                    containers:
+                      - image: us-docker.pkg.dev/cloudrun/container/hello
+                    scaling:
+                      maxInstanceCount: 3
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.location
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.image
+                toFieldPath: spec.forProvider.template.containers[0].image
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.maxInstances
+                toFieldPath: spec.forProvider.template.scaling.maxInstanceCount
+              - type: FromCompositeFieldPath
+                fromFieldPath: status.serviceAccount
+                toFieldPath: spec.forProvider.template.serviceAccount
+                policy:
+                  fromFieldPath: Required
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.uri
+                toFieldPath: status.uri

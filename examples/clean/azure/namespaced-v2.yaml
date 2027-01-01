@@ -1,0 +1,79 @@
+# Crossplane v2: a namespaced XRD composing a namespaced managed resource. Those have no
+# deletionPolicy, so managementPolicies is set instead. spec.crossplane needs no schema entry.
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: xstorageaccounts.namespaced.azure.example.org
+spec:
+  group: namespaced.azure.example.org
+  scope: Namespaced
+  names:
+    kind: XStorageAccount
+    plural: xstorageaccounts
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required:
+                - location
+              properties:
+                location:
+                  type: string
+                  default: eastus
+            status:
+              type: object
+              properties:
+                endpoint:
+                  type: string
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-patch-and-transform
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-patch-and-transform:v0.8.2
+---
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: azure-namespaced
+spec:
+  compositeTypeRef:
+    apiVersion: namespaced.azure.example.org/v1alpha1
+    kind: XStorageAccount
+  mode: Pipeline
+  pipeline:
+    - step: patch-and-transform
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: account
+            base:
+              apiVersion: storage.azure.m.upbound.io/v1beta2
+              kind: Account
+              spec:
+                managementPolicies: ["*"]
+                forProvider:
+                  location: eastus
+                  resourceGroupName: platform
+                  accountTier: Standard
+                  accountReplicationType: LRS
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.location
+                toFieldPath: spec.forProvider.location
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.crossplane.compositionRef.name
+                toFieldPath: metadata.labels[composition]
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.primaryBlobEndpoint
+                toFieldPath: status.endpoint

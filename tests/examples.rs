@@ -3,13 +3,14 @@
 use std::path::Path;
 use xplint::loader::load_tree;
 use xplint::rules::Engine;
+use xplint::run::lint_corpus;
 
 #[test]
 fn examples_produce_exactly_the_documented_findings() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
     let corpus = load_tree(&root).unwrap();
-    let got: Vec<(String, usize, String, String)> = Engine::with_core()
-        .run(&corpus)
+    let got: Vec<(String, usize, String, String)> = lint_corpus(Engine::with_core(), None, &corpus)
+        .unwrap()
         .into_iter()
         .map(|d| {
             let rel = d.file.strip_prefix(&root).unwrap().display().to_string();

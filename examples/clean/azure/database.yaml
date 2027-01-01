@@ -1,0 +1,99 @@
+# PostgreSQL Flexible Server and a database inside it. deletionPolicy: Orphan keeps the data when
+# the composite is deleted. The password is generated into the referenced Secret.
+apiVersion: apiextensions.crossplane.io/v1
+kind: CompositeResourceDefinition
+metadata:
+  name: xpostgress.database.azure.example.org
+spec:
+  group: database.azure.example.org
+  names:
+    kind: XPostgres
+    plural: xpostgress
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required:
+                - location
+              properties:
+                location:
+                  type: string
+                  default: eastus
+                storageMb:
+                  type: integer
+                  default: 32768
+            status:
+              type: object
+              properties:
+                fqdn:
+                  type: string
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-patch-and-transform
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-patch-and-transform:v0.8.2
+---
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: azure-database
+spec:
+  compositeTypeRef:
+    apiVersion: database.azure.example.org/v1alpha1
+    kind: XPostgres
+  mode: Pipeline
+  pipeline:
+    - step: patch-and-transform
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: server
+            base:
+              apiVersion: dbforpostgresql.azure.upbound.io/v1beta2
+              kind: FlexibleServer
+              spec:
+                deletionPolicy: Orphan
+                forProvider:
+                  location: eastus
+                  resourceGroupName: platform
+                  version: "16"
+                  skuName: B_Standard_B1ms
+                  storageMb: 32768
+                  administratorLogin: psqladmin
+                  autoGeneratePassword: true
+                  administratorPasswordSecretRef:
+                    name: postgres-admin
+                    namespace: crossplane-system
+                    key: password
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.location
+                toFieldPath: spec.forProvider.location
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.storageMb
+                toFieldPath: spec.forProvider.storageMb
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.fqdn
+                toFieldPath: status.fqdn
+          - name: database
+            base:
+              apiVersion: dbforpostgresql.azure.upbound.io/v1beta1
+              kind: FlexibleServerDatabase
+              spec:
+                deletionPolicy: Orphan
+                forProvider:
+                  charset: UTF8
+                  collation: en_US.utf8
+                  serverIdSelector:
+                    matchControllerRef: true

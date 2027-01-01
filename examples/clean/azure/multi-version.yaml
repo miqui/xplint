@@ -1,0 +1,83 @@
+# Two XRD versions. Patches are checked against the one compositeTypeRef names (v1beta1);
+# spec.capacity does not exist in v1alpha1.
+apiVersion: apiextensions.crossplane.io/v1
+kind: CompositeResourceDefinition
+metadata:
+  name: xcaches.versions.azure.example.org
+spec:
+  group: versions.azure.example.org
+  names:
+    kind: XCache
+    plural: xcaches
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: false
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              properties:
+                size:
+                  type: string
+                  default: small
+    - name: v1beta1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              properties:
+                size:
+                  type: string
+                  default: small
+                capacity:
+                  type: integer
+                  default: 1
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-patch-and-transform
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-patch-and-transform:v0.8.2
+---
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: azure-multi-version
+spec:
+  compositeTypeRef:
+    apiVersion: versions.azure.example.org/v1beta1
+    kind: XCache
+  mode: Pipeline
+  pipeline:
+    - step: patch-and-transform
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: cache
+            base:
+              apiVersion: cache.azure.upbound.io/v1beta2
+              kind: RedisCache
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  location: eastus
+                  resourceGroupName: platform
+                  family: C
+                  skuName: Standard
+                  capacity: 1
+                  redisVersion: "6"
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.capacity
+                toFieldPath: spec.forProvider.capacity

@@ -1,0 +1,80 @@
+# Two XRD versions. Patches are checked against the one compositeTypeRef names (v1beta1);
+# spec.memorySizeGb does not exist in v1alpha1.
+apiVersion: apiextensions.crossplane.io/v1
+kind: CompositeResourceDefinition
+metadata:
+  name: xcaches.versions.gcp.example.org
+spec:
+  group: versions.gcp.example.org
+  names:
+    kind: XCache
+    plural: xcaches
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: false
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              properties:
+                size:
+                  type: string
+                  default: small
+    - name: v1beta1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              properties:
+                size:
+                  type: string
+                  default: small
+                memorySizeGb:
+                  type: integer
+                  default: 1
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-patch-and-transform
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-patch-and-transform:v0.8.2
+---
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: gcp-multi-version
+spec:
+  compositeTypeRef:
+    apiVersion: versions.gcp.example.org/v1beta1
+    kind: XCache
+  mode: Pipeline
+  pipeline:
+    - step: patch-and-transform
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: cache
+            base:
+              apiVersion: redis.gcp.upbound.io/v1beta2
+              kind: Instance
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  region: us-central1
+                  tier: BASIC
+                  memorySizeGb: 1
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.memorySizeGb
+                toFieldPath: spec.forProvider.memorySizeGb
