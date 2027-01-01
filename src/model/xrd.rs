@@ -20,6 +20,16 @@ impl Xrd {
     pub fn is_v2(&self) -> bool {
         self.api_version.ends_with("/v2")
     }
+
+    /// True for legacy (Crossplane v1 style) composite resources: `scope: LegacyCluster`,
+    /// which is the default of the v1 API. They support claims and keep Crossplane's own
+    /// fields directly under `spec`; `Namespaced` and `Cluster` ones use `spec.crossplane`.
+    pub fn is_legacy(&self) -> bool {
+        match self.spec.scope.as_deref() {
+            Some(scope) => scope == "LegacyCluster",
+            None => !self.is_v2(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -27,7 +37,7 @@ impl Xrd {
 pub struct XrdSpec {
     pub group: String,
     pub names: XrdNames,
-    /// v2 only: `Namespaced` or `Cluster`.
+    /// `Namespaced` or `Cluster`; the v1 API also has `LegacyCluster`, its default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
     /// v1 only: claim names.

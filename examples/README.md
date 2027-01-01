@@ -51,8 +51,8 @@ To see the other CLI features, copy a set and add a `.xplint.yaml`
 `# xplint-ignore: composition-missing-function` comment; see the main README.
 
 Notes:
-- `managementPolicies` set explicitly counts as satisfying
-  `composition-missing-deletion-policy` (see the rule's docs in the source).
+- `managementPolicies` counts as satisfying `composition-missing-deletion-policy`,
+  and so does a patch that writes either field (see the rule's docs in the source).
 - xplint does not look inside function-go-templating templates, so the resource
   in `multi-step.yaml` is not checked.
 - `patch-path-not-in-xrd` checks only the composite side of a patch; paths on

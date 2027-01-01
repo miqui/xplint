@@ -1,0 +1,55 @@
+# Patches that do not write the policy, and a base whose fields all come from patches.
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: db
+spec:
+  compositeTypeRef:
+    apiVersion: example.org/v1alpha1
+    kind: XDatabase
+  mode: Pipeline
+  pipeline:
+    - step: patch-and-transform
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        patchSets:
+          - name: unused
+            patches:
+              - fromFieldPath: spec.deletionPolicy
+                toFieldPath: spec.deletionPolicy
+        resources:
+          - name: other-patch
+            base:
+              apiVersion: s3.aws.upbound.io/v1beta1
+              kind: Bucket
+              spec:
+                forProvider:
+                  region: us-east-1
+            patches:
+              - fromFieldPath: spec.size
+                toFieldPath: spec.forProvider.tags.size
+              - type: ToCompositeFieldPath
+                fromFieldPath: spec.deletionPolicy
+                toFieldPath: spec.deletionPolicy
+          - name: empty-base
+            base:
+              apiVersion: s3.aws.upbound.io/v1beta1
+              kind: Bucket
+          - name: other-provider
+            base:
+              apiVersion: kubernetes.crossplane.io/v1alpha2
+              kind: Object
+              spec:
+                forProvider:
+                  manifest: {}
+          - name: null-policy
+            base:
+              apiVersion: s3.aws.upbound.io/v1beta1
+              kind: Bucket
+              spec:
+                deletionPolicy: null
+                forProvider:
+                  region: us-east-1

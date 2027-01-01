@@ -114,6 +114,15 @@ impl<'a> Doc<'a> {
         })
     }
 
+    /// Is any XRD loaded for this group and kind, whatever its versions?
+    pub fn has_xrd_for_kind(&self, api_version: &str, kind: &str) -> bool {
+        let (group, _) = split_api_version(api_version);
+        self.corpus.iter().any(|s| {
+            matches!(&s.document.resource, Resource::Xrd(x)
+                if x.spec.group == group && x.spec.names.kind == kind)
+        })
+    }
+
     /// The document as a Composition, if it is one.
     pub fn composition(&self) -> Option<&'a Composition> {
         match &self.document.resource {

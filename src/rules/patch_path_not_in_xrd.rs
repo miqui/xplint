@@ -1,50 +1,77 @@
 //! `patch-path-not-in-xrd`: patch field paths on the composite that the XRD schema lacks.
 //!
 //! For each Composition, the XRD is found via `compositeTypeRef` among the loaded
-//! documents (the rule is skipped when it is not loaded). Only the composite
-//! (XR) side of a patch is checked, since the composed resource schema is not
-//! known: `fromFieldPath` for `FromCompositeFieldPath` (the default) and
-//! `CombineFromComposite`, `toFieldPath` for `ToCompositeFieldPath` and
-//! `CombineToComposite`. Patches are read from `input.resources[*].patches`
-//! and `input.patchSets[*].patches` of function-patch-and-transform steps.
+//! documents. The rule is skipped when no XRD for that group and kind is loaded;
+//! when one is but it lacks the referenced version, that is the finding. Only the
+//! composite (XR) side of a patch is checked, since the composed resource schema is
+//! not known: `fromFieldPath` for `FromCompositeFieldPath` (the default) and
+//! `CombineFromComposite`, `toFieldPath` for `ToCompositeFieldPath` (which defaults
+//! to `fromFieldPath`) and `CombineToComposite`. Patches are read from
+//! `input.resources[*].patches`, `input.patchSets[*].patches` and
+//! `input.environment.patches` of function-patch-and-transform steps.
 //!
 //! Schema walking: `properties` entries must exist; `additionalProperties`
 //! schemas and `x-kubernetes-preserve-unknown-fields` allow anything below;
 //! an object schema without `properties` is treated as free-form. `apiVersion`,
-//! `kind`, `metadata.*`, Crossplane machinery under `spec` (e.g.
-//! `compositionRef`, `crossplane`, `writeConnectionSecretToRef`),
-//! `status.conditions` and `status.crossplane` (reserved since Crossplane 2.5)
-//! are always allowed, whatever the XRD's version or scope. Paths using `[*]`
-//! are skipped.
+//! `kind` and `metadata.*` are always allowed. So are the fields Crossplane adds
+//! to the composite's `spec` and `status`, which differ between legacy (v1) and v2
+//! composites (see crossplane-runtime `pkg/xcrd/schemas.go`). Malformed paths are
+//! reported; paths using `[*]` are skipped.
 
 use super::{Doc, Rule};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::model::Xrd;
-use crate::yamlpath::{parse_field_path, Seg, YamlPath};
+use crate::yamlpath::{check_field_path, parse_field_path, Seg, YamlPath};
 use serde_yaml_ng::Value;
 
 pub struct PatchPathNotInXrd;
 
 pub const ID: &str = "patch-path-not-in-xrd";
 
-/// Fields Crossplane injects under `spec` of every composite resource.
-const SPEC_MACHINERY: &[&str] = &[
-    "compositionRef",
-    "compositionSelector",
-    "compositionRevisionRef",
-    "compositionRevisionSelector",
-    "compositionUpdatePolicy",
-    "claimRef",
-    "environmentConfigRefs",
-    "resourceRefs",
-    "writeConnectionSecretToRef",
-    "publishConnectionDetailsTo",
-    "crossplane",
-];
+/// Fields Crossplane adds to a composite resource, outside the XRD's own schema.
+struct Reserved {
+    spec: &'static [&'static str],
+    status: &'static [&'static str],
+}
 
-/// Fields Crossplane owns under `status` of a composite resource. `crossplane`
-/// is reserved since Crossplane 2.5 (it holds `status.crossplane.deletionPolicy`).
-const STATUS_MACHINERY: &[&str] = &["conditions", "crossplane"];
+/// Legacy composites. `environmentConfigRefs` and `publishConnectionDetailsTo` are
+/// gone in Crossplane 2 but were added by v1 releases.
+const LEGACY: Reserved = Reserved {
+    spec: &[
+        "compositionRef",
+        "compositionSelector",
+        "compositionRevisionRef",
+        "compositionRevisionSelector",
+        "compositionUpdatePolicy",
+        "claimRef",
+        "environmentConfigRefs",
+        "resourceRefs",
+        "writeConnectionSecretToRef",
+        "publishConnectionDetailsTo",
+    ],
+    status: &["conditions", "connectionDetails", "claimConditionTypes"],
+};
+
+/// v2 composites (`scope: Namespaced` or `Cluster`). `status.crossplane` is reserved
+/// since Crossplane 2.5 (it holds `status.crossplane.deletionPolicy`).
+const MODERN: Reserved = Reserved {
+    spec: &["crossplane"],
+    status: &["conditions", "crossplane"],
+};
+
+impl Reserved {
+    fn contains(&self, segs: &[Seg]) -> bool {
+        let [Seg::Key(root), Seg::Key(field), ..] = segs else {
+            return false;
+        };
+        let fields = match root.as_str() {
+            "spec" => self.spec,
+            "status" => self.status,
+            _ => return false,
+        };
+        fields.contains(&field.as_str())
+    }
+}
 
 impl Rule for PatchPathNotInXrd {
     fn id(&self) -> &'static str {
@@ -61,10 +88,21 @@ impl Rule for PatchPathNotInXrd {
             return Vec::new();
         };
         let type_ref = &comp.spec.composite_type_ref;
-        let Some(xrd) = doc.find_xrd(&type_ref.api_version, &type_ref.kind) else {
-            return Vec::new();
-        };
         let (_, version) = crate::model::split_api_version(&type_ref.api_version);
+        let Some(xrd) = doc.find_xrd(&type_ref.api_version, &type_ref.kind) else {
+            if !doc.has_xrd_for_kind(&type_ref.api_version, &type_ref.kind) {
+                return Vec::new();
+            }
+            let path = YamlPath::new()
+                .key("spec")
+                .key("compositeTypeRef")
+                .key("apiVersion");
+            let message = format!(
+                "version '{version}' is not defined in the loaded XRD for {}",
+                type_ref.kind
+            );
+            return vec![doc.diagnostic(ID, Severity::Error, &path, message)];
+        };
         let Some(schema) = version_schema(xrd, version) else {
             return Vec::new();
         };
@@ -78,7 +116,11 @@ impl Rule for PatchPathNotInXrd {
                 .key("pipeline")
                 .idx(i)
                 .key("input");
-            let ctx = Ctx { doc, schema };
+            let ctx = Ctx {
+                doc,
+                schema,
+                legacy: xrd.is_legacy(),
+            };
             if let Some(Value::Sequence(res)) = input.get("resources") {
                 for (j, r) in res.iter().enumerate() {
                     let p = base.key("resources").idx(j).key("patches");
@@ -90,6 +132,10 @@ impl Rule for PatchPathNotInXrd {
                     let p = base.key("patchSets").idx(j).key("patches");
                     ctx.patches(s.get("patches"), &p, &mut out);
                 }
+            }
+            if let Some(environment) = input.get("environment") {
+                let p = base.key("environment").key("patches");
+                ctx.patches(environment.get("patches"), &p, &mut out);
             }
         }
         out
@@ -110,6 +156,8 @@ fn version_schema<'a>(xrd: &'a Xrd, version: &str) -> Option<&'a Value> {
 struct Ctx<'a, 'd> {
     doc: &'a Doc<'d>,
     schema: &'a Value,
+    /// Is the composite a legacy (v1) one?
+    legacy: bool,
 }
 
 impl Ctx<'_, '_> {
@@ -125,7 +173,14 @@ impl Ctx<'_, '_> {
                 .unwrap_or("FromCompositeFieldPath");
             match kind {
                 "FromCompositeFieldPath" => self.check(patch, "fromFieldPath", &p, out),
-                "ToCompositeFieldPath" => self.check(patch, "toFieldPath", &p, out),
+                "ToCompositeFieldPath" => {
+                    let field = if patch.get("toFieldPath").is_some_and(|v| !v.is_null()) {
+                        "toFieldPath"
+                    } else {
+                        "fromFieldPath" // what Crossplane patches to by default
+                    };
+                    self.check(patch, field, &p, out);
+                }
                 "CombineFromComposite" => {
                     if let Some(Value::Sequence(vars)) =
                         patch.get("combine").and_then(|c| c.get("variables"))
@@ -146,31 +201,42 @@ impl Ctx<'_, '_> {
         let Some(raw) = node.get(field).and_then(Value::as_str) else {
             return;
         };
-        let Some(segs) = parse_field_path(raw) else {
-            return;
+        let message = if let Err(why) = check_field_path(raw) {
+            format!("path '{raw}' is not a valid field path: {why}")
+        } else {
+            let Some(segs) = parse_field_path(raw) else {
+                return; // a wildcard
+            };
+            if xr_path_exists(self.schema, self.legacy, &segs) {
+                return;
+            }
+            let (other, other_name) = if self.legacy {
+                (MODERN, "v2")
+            } else {
+                (LEGACY, "legacy (v1)")
+            };
+            let hint = if other.contains(&segs) {
+                format!("; only {other_name} composite resources have it")
+            } else {
+                String::new()
+            };
+            format!("path '{raw}' is not defined in the XRD schema{hint}")
         };
-        if !xr_path_exists(self.schema, &segs) {
-            out.push(self.doc.diagnostic(
-                ID,
-                Severity::Error,
-                &path.key(field),
-                format!("path '{raw}' is not defined in the XRD schema"),
-            ));
-        }
+        out.push(
+            self.doc
+                .diagnostic(ID, Severity::Error, &path.key(field), message),
+        );
     }
 }
 
 /// Does `segs` (rooted at the composite resource) exist per the XRD schema?
-fn xr_path_exists(root: &Value, segs: &[Seg]) -> bool {
+fn xr_path_exists(root: &Value, legacy: bool, segs: &[Seg]) -> bool {
+    let reserved = if legacy { LEGACY } else { MODERN };
     match segs.first() {
-        Some(Seg::Key(k)) if matches!(k.as_str(), "apiVersion" | "kind" | "metadata") => true,
-        Some(Seg::Key(k)) if k == "spec" => match segs.get(1) {
-            Some(Seg::Key(f)) if SPEC_MACHINERY.contains(&f.as_str()) => true,
-            _ => schema_has(root, segs),
-        },
-        Some(Seg::Key(k)) if k == "status" => match segs.get(1) {
-            Some(Seg::Key(f)) if STATUS_MACHINERY.contains(&f.as_str()) => true,
-            _ => schema_has(root, segs),
+        Some(Seg::Key(k)) => match k.as_str() {
+            "apiVersion" | "kind" | "metadata" => true,
+            "spec" | "status" => reserved.contains(segs) || schema_has(root, segs),
+            _ => false,
         },
         _ => false,
     }
@@ -233,8 +299,13 @@ properties:
         .unwrap()
     }
 
+    /// Does `p` exist on a v2 composite with the schema above?
     fn ok(p: &str) -> bool {
-        xr_path_exists(&schema(), &parse_field_path(p).unwrap())
+        xr_path_exists(&schema(), false, &parse_field_path(p).unwrap())
+    }
+
+    fn ok_legacy(p: &str) -> bool {
+        xr_path_exists(&schema(), true, &parse_field_path(p).unwrap())
     }
 
     #[test]
@@ -255,10 +326,27 @@ properties:
     fn always_allowed_and_unknown_roots() {
         assert!(ok("metadata.labels[\"a.b\"]"));
         assert!(ok("metadata.name"));
-        assert!(ok("spec.compositionRef.name"));
-        assert!(ok("status.conditions"));
+        assert!(ok("status.conditions") && ok_legacy("status.conditions"));
         assert!(!ok("status.endpoint"));
         assert!(!ok("data.x"));
+    }
+
+    #[test]
+    fn crossplane_fields_depend_on_the_kind_of_composite() {
+        for p in [
+            "spec.compositionRef.name",
+            "spec.claimRef.namespace",
+            "spec.writeConnectionSecretToRef.name",
+            "status.connectionDetails.lastPublishedTime",
+        ] {
+            assert!(ok_legacy(p) && !ok(p), "{p}");
+        }
+        for p in [
+            "spec.crossplane.compositionRef.name",
+            "status.crossplane.deletionPolicy",
+        ] {
+            assert!(ok(p) && !ok_legacy(p), "{p}");
+        }
     }
 
     #[test]

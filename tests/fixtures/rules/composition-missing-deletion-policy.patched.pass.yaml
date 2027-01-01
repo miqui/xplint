@@ -1,0 +1,54 @@
+# The policy comes from a patch, a patch set or a combine patch instead of the base.
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: db
+spec:
+  compositeTypeRef:
+    apiVersion: example.org/v1alpha1
+    kind: XDatabase
+  mode: Pipeline
+  pipeline:
+    - step: patch-and-transform
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        patchSets:
+          - name: policy
+            patches:
+              - fromFieldPath: spec.deletionPolicy
+                toFieldPath: spec.deletionPolicy
+        resources:
+          - name: patched
+            base:
+              apiVersion: s3.aws.upbound.io/v1beta1
+              kind: Bucket
+              spec:
+                forProvider:
+                  region: us-east-1
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.deletionPolicy
+          - name: patch-set
+            base:
+              apiVersion: sqs.aws.upbound.io/v1beta1
+              kind: Queue
+              spec:
+                forProvider:
+                  region: us-east-1
+            patches:
+              - type: PatchSet
+                patchSetName: policy
+          - name: management-policies
+            base:
+              apiVersion: sns.aws.upbound.io/v1beta1
+              kind: Topic
+              spec:
+                forProvider:
+                  region: us-east-1
+            patches:
+              - type: FromEnvironmentFieldPath
+                fromFieldPath: policies
+                toFieldPath: spec.managementPolicies
