@@ -19,7 +19,7 @@ across every loaded file), so names are unique per set.
 
 ## Passing examples by provider
 
-`clean/aws/`, `clean/gcp/` and `clean/azure/` hold the same five scenarios, each
+`clean/aws/`, `clean/gcp/` and `clean/azure/` hold the same seven scenarios, each
 using that provider's own resources:
 
 | File | Shows | AWS | GCP | Azure |
@@ -29,6 +29,8 @@ using that provider's own resources:
 | `multi-version.yaml` | two XRD versions; the patched field exists only in the one the Composition uses | ElastiCache Cluster | Redis Instance | RedisCache |
 | `multi-step.yaml` | two pipeline steps, the second without `input` | S3 Bucket | Storage Bucket | ResourceGroup |
 | `split-files/` | XRD, Composition and Function in separate files | SQS Queue | Pub/Sub Topic | Service Bus Queue |
+| `serverless.yaml` | two linked resources, outputs copied to the composite's `status` | Lambda Function, IAM Role | Cloud Run Service, Service Account | Linux Function App, Service Plan |
+| `database.yaml` | PostgreSQL with `deletionPolicy: Orphan`, so the data outlives the composite | RDS Instance, Subnet Group | Cloud SQL Instance, Database | Flexible Server, Database |
 
 `clean/inline-ignore/xrd.yaml` uses no provider: it has a required field with no
 sensible default, suppressed by an inline `# xplint-ignore` comment.

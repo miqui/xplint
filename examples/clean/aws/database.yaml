@@ -1,0 +1,108 @@
+# PostgreSQL on RDS. deletionPolicy: Orphan keeps the data when the composite is deleted; the subnet
+# group is orphaned too, since AWS refuses to delete one that is in use. RDS manages the master
+# password, so no secret appears here.
+apiVersion: apiextensions.crossplane.io/v1
+kind: CompositeResourceDefinition
+metadata:
+  name: xpostgress.database.aws.example.org
+spec:
+  group: database.aws.example.org
+  names:
+    kind: XPostgres
+    plural: xpostgress
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required:
+                - region
+              properties:
+                region:
+                  type: string
+                  default: us-east-1
+                storageGb:
+                  type: integer
+                  default: 20
+                subnetIds:
+                  type: array
+                  items:
+                    type: string
+            status:
+              type: object
+              properties:
+                endpoint:
+                  type: string
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-patch-and-transform
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-patch-and-transform:v0.8.2
+---
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: aws-database
+spec:
+  compositeTypeRef:
+    apiVersion: database.aws.example.org/v1alpha1
+    kind: XPostgres
+  mode: Pipeline
+  pipeline:
+    - step: patch-and-transform
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: subnet-group
+            base:
+              apiVersion: rds.aws.upbound.io/v1beta1
+              kind: SubnetGroup
+              spec:
+                deletionPolicy: Orphan
+                forProvider:
+                  region: us-east-1
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.region
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.subnetIds
+                toFieldPath: spec.forProvider.subnetIds
+          - name: instance
+            base:
+              apiVersion: rds.aws.upbound.io/v1beta3
+              kind: Instance
+              spec:
+                deletionPolicy: Orphan
+                forProvider:
+                  region: us-east-1
+                  engine: postgres
+                  engineVersion: "17"
+                  instanceClass: db.t4g.micro
+                  allocatedStorage: 20
+                  dbName: app
+                  username: app
+                  manageMasterUserPassword: true
+                  storageEncrypted: true
+                  dbSubnetGroupNameSelector:
+                    matchControllerRef: true
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.region
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.storageGb
+                toFieldPath: spec.forProvider.allocatedStorage
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.endpoint
+                toFieldPath: status.endpoint

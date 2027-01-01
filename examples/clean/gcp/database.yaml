@@ -1,0 +1,94 @@
+# PostgreSQL on Cloud SQL: an instance and a database inside it. deletionPolicy: Orphan keeps the
+# data when the composite is deleted.
+apiVersion: apiextensions.crossplane.io/v1
+kind: CompositeResourceDefinition
+metadata:
+  name: xpostgress.database.gcp.example.org
+spec:
+  group: database.gcp.example.org
+  names:
+    kind: XPostgres
+    plural: xpostgress
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required:
+                - region
+              properties:
+                region:
+                  type: string
+                  default: us-central1
+                storageGb:
+                  type: integer
+                  default: 20
+            status:
+              type: object
+              properties:
+                connectionName:
+                  type: string
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-patch-and-transform
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-patch-and-transform:v0.8.2
+---
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: gcp-database
+spec:
+  compositeTypeRef:
+    apiVersion: database.gcp.example.org/v1alpha1
+    kind: XPostgres
+  mode: Pipeline
+  pipeline:
+    - step: patch-and-transform
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: instance
+            base:
+              apiVersion: sql.gcp.upbound.io/v1beta2
+              kind: DatabaseInstance
+              spec:
+                deletionPolicy: Orphan
+                forProvider:
+                  region: us-central1
+                  databaseVersion: POSTGRES_17
+                  settings:
+                    edition: ENTERPRISE
+                    tier: db-f1-micro
+                    diskSize: 20
+                    backupConfiguration:
+                      enabled: true
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.region
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.storageGb
+                toFieldPath: spec.forProvider.settings.diskSize
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.connectionName
+                toFieldPath: status.connectionName
+          - name: database
+            base:
+              apiVersion: sql.gcp.upbound.io/v1beta1
+              kind: Database
+              spec:
+                deletionPolicy: Orphan
+                forProvider:
+                  instanceSelector:
+                    matchControllerRef: true

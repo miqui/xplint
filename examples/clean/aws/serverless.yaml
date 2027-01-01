@@ -1,0 +1,111 @@
+# A Lambda function and its IAM role. The role is matched by controller reference, so the two
+# resources of one composite always find each other.
+apiVersion: apiextensions.crossplane.io/v1
+kind: CompositeResourceDefinition
+metadata:
+  name: xfunctions.serverless.aws.example.org
+spec:
+  group: serverless.aws.example.org
+  names:
+    kind: XFunction
+    plural: xfunctions
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required:
+                - region
+              properties:
+                region:
+                  type: string
+                  default: us-east-1
+                memoryMb:
+                  type: integer
+                  default: 256
+                variables:
+                  type: object
+                  additionalProperties:
+                    type: string
+            status:
+              type: object
+              properties:
+                functionArn:
+                  type: string
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-patch-and-transform
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-patch-and-transform:v0.8.2
+---
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: aws-serverless
+spec:
+  compositeTypeRef:
+    apiVersion: serverless.aws.example.org/v1alpha1
+    kind: XFunction
+  mode: Pipeline
+  pipeline:
+    - step: patch-and-transform
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: role
+            base:
+              apiVersion: iam.aws.upbound.io/v1beta1
+              kind: Role
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  assumeRolePolicy: |
+                    {
+                      "Version": "2012-10-17",
+                      "Statement": [
+                        {
+                          "Effect": "Allow",
+                          "Principal": {"Service": "lambda.amazonaws.com"},
+                          "Action": "sts:AssumeRole"
+                        }
+                      ]
+                    }
+          - name: function
+            base:
+              apiVersion: lambda.aws.upbound.io/v1beta2
+              kind: Function
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  region: us-east-1
+                  runtime: python3.13
+                  handler: app.handler
+                  s3Bucket: example-artifacts
+                  s3Key: app.zip
+                  memorySize: 256
+                  timeout: 30
+                  roleSelector:
+                    matchControllerRef: true
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.region
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.memoryMb
+                toFieldPath: spec.forProvider.memorySize
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.variables
+                toFieldPath: spec.forProvider.environment.variables
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.arn
+                toFieldPath: status.functionArn
