@@ -4,6 +4,10 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    # Mondays 06:17 UTC. Advisories are published against the committed
+    # Cargo.lock at any time; this surfaces them on main, not on the next PR.
+    - cron: "17 6 * * 1"
 
 permissions:
   contents: read
@@ -16,10 +20,10 @@ jobs:
     name: lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.98.0"
+          toolchain: "1.101.0"
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
@@ -29,22 +33,24 @@ jobs:
     name: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.98.0"
+          toolchain: "1.101.0"
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
 
   audit:
     name: audit
     runs-on: ubuntu-latest
-    continue-on-error: true
+    # Non-blocking on pull requests and pushes. On the scheduled run a failure
+    # must fail the workflow, otherwise nobody is notified.
+    continue-on-error: ${{ github.event_name != 'schedule' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.98.0"
+          toolchain: "1.101.0"
       - uses: Swatinem/rust-cache@v2
       - run: cargo install cargo-audit --locked
       - run: cargo audit
