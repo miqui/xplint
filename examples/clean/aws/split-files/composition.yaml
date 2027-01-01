@@ -1,0 +1,30 @@
+# The XRD and the Function live in sibling files; xplint resolves them across the whole run.
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: aws-split-files
+spec:
+  compositeTypeRef:
+    apiVersion: split.aws.example.org/v1alpha1
+    kind: XQueue
+  mode: Pipeline
+  pipeline:
+    - step: patch-and-transform
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: queue
+            base:
+              apiVersion: sqs.aws.upbound.io/v1beta1
+              kind: Queue
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  region: us-east-1
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.retentionSeconds
+                toFieldPath: spec.forProvider.messageRetentionSeconds

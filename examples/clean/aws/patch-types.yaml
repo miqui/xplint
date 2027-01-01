@@ -1,0 +1,119 @@
+# Every patch type that touches the composite, plus patchSets, an array index, a map key and a
+# free-form object.
+apiVersion: apiextensions.crossplane.io/v1
+kind: CompositeResourceDefinition
+metadata:
+  name: xnetworks.patches.aws.example.org
+spec:
+  group: patches.aws.example.org
+  names:
+    kind: XNetwork
+    plural: xnetworks
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              properties:
+                region:
+                  type: string
+                  default: us-east-1
+                environment:
+                  type: string
+                  default: dev
+                ranges:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      cidr:
+                        type: string
+                labels:
+                  type: object
+                  additionalProperties:
+                    type: string
+                extraConfig:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+            status:
+              type: object
+              properties:
+                summary:
+                  type: string
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-patch-and-transform
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-patch-and-transform:v0.8.2
+---
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: aws-patch-types
+spec:
+  compositeTypeRef:
+    apiVersion: patches.aws.example.org/v1alpha1
+    kind: XNetwork
+  mode: Pipeline
+  pipeline:
+    - step: patch-and-transform
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        patchSets:
+          - name: common
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.region
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.labels.team
+                toFieldPath: spec.forProvider.tags.team
+        resources:
+          - name: subnet
+            base:
+              apiVersion: ec2.aws.upbound.io/v1beta1
+              kind: Subnet
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  region: us-east-1
+                  vpcIdSelector:
+                    matchLabels:
+                      network: shared
+            patches:
+              - type: PatchSet
+                patchSetName: common
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.ranges[0].cidr
+                toFieldPath: spec.forProvider.cidrBlock
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.extraConfig.mapPublicIp
+                toFieldPath: spec.forProvider.mapPublicIpOnLaunch
+              - type: CombineFromComposite
+                combine:
+                  variables:
+                    - fromFieldPath: spec.environment
+                    - fromFieldPath: metadata.name
+                  strategy: string
+                  string:
+                    fmt: "%s-%s"
+                toFieldPath: spec.forProvider.tags.Name
+              - type: CombineToComposite
+                combine:
+                  variables:
+                    - fromFieldPath: status.atProvider.id
+                    - fromFieldPath: status.atProvider.arn
+                  strategy: string
+                  string:
+                    fmt: "%s (%s)"
+                toFieldPath: status.summary

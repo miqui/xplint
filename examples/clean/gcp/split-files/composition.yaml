@@ -1,0 +1,31 @@
+# The XRD and the Function live in sibling files; xplint resolves them across the whole run.
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: gcp-split-files
+spec:
+  compositeTypeRef:
+    apiVersion: split.gcp.example.org/v1alpha1
+    kind: XTopic
+  mode: Pipeline
+  pipeline:
+    - step: patch-and-transform
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: topic
+            base:
+              apiVersion: pubsub.gcp.upbound.io/v1beta2
+              kind: Topic
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  labels:
+                    managed-by: crossplane
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.retention
+                toFieldPath: spec.forProvider.messageRetentionDuration

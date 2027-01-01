@@ -1,0 +1,25 @@
+apiVersion: apiextensions.crossplane.io/v1
+kind: CompositeResourceDefinition
+metadata:
+  name: xaccounts.ignored.example.org
+spec:
+  group: ignored.example.org
+  names:
+    kind: XAccount
+    plural: xaccounts
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required:
+                # No sensible default: the caller must choose an owner.
+                - owner # xplint-ignore: xrd-required-without-default
+              properties:
+                owner:
+                  type: string

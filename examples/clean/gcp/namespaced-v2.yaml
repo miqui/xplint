@@ -1,0 +1,76 @@
+# Crossplane v2: a namespaced XRD composing a namespaced managed resource. Those have no
+# deletionPolicy, so managementPolicies is set instead. spec.crossplane needs no schema entry.
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: xbuckets.namespaced.gcp.example.org
+spec:
+  group: namespaced.gcp.example.org
+  scope: Namespaced
+  names:
+    kind: XBucket
+    plural: xbuckets
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required:
+                - region
+              properties:
+                region:
+                  type: string
+                  default: us-central1
+            status:
+              type: object
+              properties:
+                url:
+                  type: string
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-patch-and-transform
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-patch-and-transform:v0.8.2
+---
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: gcp-namespaced
+spec:
+  compositeTypeRef:
+    apiVersion: namespaced.gcp.example.org/v1alpha1
+    kind: XBucket
+  mode: Pipeline
+  pipeline:
+    - step: patch-and-transform
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: bucket
+            base:
+              apiVersion: storage.gcp.m.upbound.io/v1beta1
+              kind: Bucket
+              spec:
+                managementPolicies: ["*"]
+                forProvider:
+                  location: us-central1
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.region
+                toFieldPath: spec.forProvider.location
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.crossplane.compositionRef.name
+                toFieldPath: metadata.labels[composition]
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.url
+                toFieldPath: status.url

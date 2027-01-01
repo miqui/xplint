@@ -1,0 +1,32 @@
+# The XRD and the Function live in sibling files; xplint resolves them across the whole run.
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: azure-split-files
+spec:
+  compositeTypeRef:
+    apiVersion: split.azure.example.org/v1alpha1
+    kind: XQueue
+  mode: Pipeline
+  pipeline:
+    - step: patch-and-transform
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: queue
+            base:
+              apiVersion: servicebus.azure.upbound.io/v1beta1
+              kind: Queue
+              spec:
+                deletionPolicy: Delete
+                forProvider:
+                  namespaceIdSelector:
+                    matchLabels:
+                      bus: shared
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.messageTtl
+                toFieldPath: spec.forProvider.defaultMessageTtl
