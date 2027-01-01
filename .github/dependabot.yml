@@ -1,0 +1,13 @@
+version: 2
+updates:
+  # Actions are pinned by commit SHA, so nothing else moves them forward.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    # One pull request for all actions instead of one each.
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
