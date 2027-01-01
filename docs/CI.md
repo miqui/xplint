@@ -7,6 +7,8 @@ Written before implementation; `.github/workflows/ci.yml` must match it.
 - `push` to `main`.
 - `schedule`: weekly, Mondays 06:17 UTC, on `main`. Advisories are published against the committed `Cargo.lock` at any time, so without this they first show up as a failed `audit` on the next unrelated PR. All three jobs run; only `audit` (and `test`, which depends on it) can change between runs of the same commit. GitHub disables scheduled workflows in a public repository after 60 days without repository activity; re-enable it from the Actions tab.
 
+A new push to a pull request cancels its previous run (`concurrency`, grouped by pull request number). Runs on `main` and on the schedule are never cancelled.
+
 ## Principles
 - Keyless: no secrets, no tokens beyond the default read-only `GITHUB_TOKEN` (`permissions: contents: read`).
 - Pinned toolchain: Rust `1.101.0`, same version as `rust-toolchain.toml`. Update both together.
@@ -14,11 +16,11 @@ Written before implementation; `.github/workflows/ci.yml` must match it.
 - Actions pinned to major tags: `actions/checkout@v7`, `Swatinem/rust-cache@v2`, `dtolnay/rust-toolchain` (with the explicit toolchain input).
 
 ## Jobs
-| Job | Blocking | Steps |
-|---|---|---|
-| `lint` | yes | `cargo fmt --check`; `cargo clippy --all-targets --locked -- -D warnings` |
-| `audit` | yes, through `test` | `cargo install cargo-audit --locked`; `cargo audit` |
-| `test` | yes | fail unless `lint` and `audit` passed; `cargo test --locked` |
+| Job | Blocking | Time limit | Steps |
+|---|---|---|---|
+| `lint` | yes | 10 min | `cargo fmt --check`; `cargo clippy --all-targets --locked -- -D warnings` |
+| `audit` | yes, through `test` | 5 min | `cargo install cargo-audit --locked`; `cargo audit` |
+| `test` | yes | 10 min | fail unless `lint` and `audit` passed; `cargo test --locked` |
 
 `lint` and `audit` run in parallel; `test` starts when both are done and runs the tests only if both passed. It uses `if: always()` with an explicit check of their results, because a job skipped through `needs` satisfies a required status check: with `needs` alone, a failed `audit` would let an untested pull request merge.
 
