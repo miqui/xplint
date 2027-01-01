@@ -13,13 +13,14 @@ A new push to a pull request cancels its previous run (`concurrency`, grouped by
 - Keyless: no secrets, no tokens beyond the default read-only `GITHUB_TOKEN` (`permissions: contents: read`).
 - Pinned toolchain: Rust `1.101.0`, same version as `rust-toolchain.toml`. Update both together.
 - `Cargo.lock` is committed; jobs use `--locked`.
-- Actions pinned to major tags: `actions/checkout@v7`, `Swatinem/rust-cache@v2`, `dtolnay/rust-toolchain` (with the explicit toolchain input).
+- Actions pinned to a full commit SHA, with the version in a comment: `actions/checkout`, `Swatinem/rust-cache`, `dtolnay/rust-toolchain` (with the explicit toolchain input). A tag or branch can be moved to different code; a SHA cannot. Nothing updates these automatically.
+- `cargo-audit` is a prebuilt release, pinned by version and SHA-256 in the workflow. Update both together.
 
 ## Jobs
 | Job | Blocking | Time limit | Steps |
 |---|---|---|---|
 | `lint` | yes | 10 min | `cargo fmt --check`; `cargo clippy --all-targets --locked -- -D warnings` |
-| `audit` | yes, through `test` | 5 min | `cargo install cargo-audit --locked`; `cargo audit` |
+| `audit` | yes, through `test` | 5 min | install the prebuilt `cargo-audit`; `cargo-audit audit` |
 | `test` | yes | 10 min | fail unless `lint` and `audit` passed; `cargo test --locked` |
 
 `lint` and `audit` run in parallel; `test` starts when both are done and runs the tests only if both passed. It uses `if: always()` with an explicit check of their results, because a job skipped through `needs` satisfies a required status check: with `needs` alone, a failed `audit` would let an untested pull request merge.
