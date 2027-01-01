@@ -13,8 +13,8 @@ A new push to a pull request cancels its previous run (`concurrency`, grouped by
 - Keyless: no secrets, no tokens beyond the default read-only `GITHUB_TOKEN` (`permissions: contents: read`).
 - Pinned toolchain: Rust `1.101.0`, same version as `rust-toolchain.toml`. Update both together.
 - `Cargo.lock` is committed; jobs use `--locked`.
-- Actions pinned to a full commit SHA, with the version in a comment: `actions/checkout`, `Swatinem/rust-cache`, `dtolnay/rust-toolchain` (with the explicit toolchain input). A tag or branch can be moved to different code; a SHA cannot. Nothing updates these automatically.
-- `cargo-audit` is a prebuilt release, pinned by version and SHA-256 in the workflow. Update both together.
+- Actions pinned to a full commit SHA, with the version in a comment: `actions/checkout`, `Swatinem/rust-cache`, `dtolnay/rust-toolchain` (with the explicit toolchain input). A tag or branch can be moved to different code; a SHA cannot. Dependabot opens one pull request a month to update them (`.github/dependabot.yml`).
+- `cargo-audit` is a prebuilt release, pinned by version and SHA-256 in the workflow. Dependabot does not update it; change both together by hand.
 
 ## Jobs
 | Job | Blocking | Time limit | Steps |
