@@ -26,11 +26,11 @@ xplint targets opinionated policy rules and pipeline-mode coverage. It is also a
 *Rendered from docs/xplint-flow.drawio — open in draw.io to edit.*
 
 ## Rules
-Core rules are provider-neutral and always on. Provider packs (`aws`, `gcp`, `azure`) auto-activate per document by API group (any version) plus the rule's kind list; the mechanism is implemented and tested (with a test-registered rule, see `tests/packs.rs`), but no provider rules ship yet (stage 5).
+Core rules are provider-neutral and need no setup. All but `xrd-required-without-default` are on by default; to turn that one on, give it a severity in [`.xplint.yaml`](#config-xplintyaml). Provider packs (`aws`, `gcp`, `azure`) auto-activate per document by API group (any version) plus the rule's kind list; the mechanism is implemented and tested (with a test-registered rule, see `tests/packs.rs`), but no provider rules ship yet (stage 5).
 
 | Rule | Pack | Severity | Checks |
 |---|---|---|---|
-| `xrd-required-without-default` | core | warning | XRD spec field listed in `required` without a schema `default` |
+| `xrd-required-without-default` | core | warning, **off by default** | XRD spec field listed in `required` without a schema `default`. Requiring a field without a default is the normal way to make the user decide, so this is for teams that want a default everywhere |
 | `composition-missing-function` | core | error | pipeline step references a function that no loaded `Function` declares (silent if no Function is loaded); a step that sets `function` (Crossplane 2.5+) is not looked up, but must be an OCI reference by digest; a step with neither `functionRef` nor `function`, with both, or with an empty one, is always an error |
 | `composition-missing-deletion-policy` | core | warning | managed resource sets neither `deletionPolicy` nor `managementPolicies`, in its `base` or through a patch; other composed resources (plain Kubernetes objects, nested composites, provider configs) are skipped. Namespaced (`.m.`) managed resources have no `deletionPolicy` field: they need `managementPolicies`, and setting `deletionPolicy` is reported |
 | `patch-path-not-in-xrd` | core | error | composite-side patch `fromFieldPath`/`toFieldPath` not in the XRD OpenAPI schema or malformed, including `environment.patches` (skipped if the XRD is not loaded; an XRD loaded without the referenced version is an error); fields Crossplane itself adds are allowed where they exist: `spec.crossplane` and `status.crossplane` on v2 composites, `spec.claimRef`, `spec.compositionRef`, `status.connectionDetails` and the like on v1 ones |
@@ -48,7 +48,7 @@ All paths are loaded as one corpus, so Functions and XRDs are resolved across fi
 
 Text output is one `file:line: severity [rule] message (yaml.path)` per finding, sorted by file and line, then a `N error(s), M warning(s)` summary (nothing is printed when clean). JSON output is an array of `{rule, severity, file, line, path, message}` objects (`[]` when clean).
 
-SARIF output (`--format sarif`) is SARIF 2.1.0 with one run: `tool.driver` (`name`, `version` from the crate, `informationUri`, and `rules[]` listing every registered rule with `id`, `shortDescription` and `defaultConfiguration.level`), and `results[]` with `ruleId`, `ruleIndex`, `level` (after config overrides), `message.text` and a `physicalLocation` (relative forward-slash `artifactLocation.uri`, `region.startLine`). Exit codes are the same as for the other formats. To upload to GitHub code scanning see [docs/sarif-upload.md](docs/sarif-upload.md).
+SARIF output (`--format sarif`) is SARIF 2.1.0 with one run: `tool.driver` (`name`, `version` from the crate, `informationUri`, and `rules[]` listing every registered rule with `id`, `shortDescription` and `defaultConfiguration`: `level`, plus `enabled: false` for a rule that is off by default), and `results[]` with `ruleId`, `ruleIndex`, `level` (after config overrides), `message.text` and a `physicalLocation` (relative forward-slash `artifactLocation.uri`, `region.startLine`). Exit codes are the same as for the other formats. To upload to GitHub code scanning see [docs/sarif-upload.md](docs/sarif-upload.md).
 
 **What is schema-validated:** `tests/sarif.rs` validates real CLI output (the `examples/` set, a clean run, a config override) and library output for pack rules of AWS, GCP and Azure documents against the vendored official SARIF 2.1.0 JSON schema (`tests/fixtures/sarif-schema-2.1.0.json`, draft-04, via the `jsonschema` dev-dependency), and compares against checked-in snapshots. **Not covered:** an actual upload to GitHub code scanning (GitHub applies extra requirements beyond the schema); no provider rules ship yet, so pack results are tested with test-registered rules.
 
@@ -64,12 +64,14 @@ SARIF output (`--format sarif`) is SARIF 2.1.0 with one run: `tool.driver` (`nam
 ### Config: `.xplint.yaml`
 ```yaml
 rules:                       # any rule, core or pack
-  xrd-required-without-default: off        # disable
+  composition-missing-deletion-policy: off # disable
   composition-missing-function: warning    # override severity (warning | error)
+  xrd-required-without-default: warning    # turn on a rule that is off by default
 packs:                       # whole packs only: aws, gcp, azure
   aws: off                   # `on` is the default and does not force activation
 ```
 - Packs auto-activate per document by API group (any version) and the rule's kinds, e.g. `rds.aws.upbound.io/v1beta1` `Instance` activates `aws`. `off` disables the pack; `on` never applies pack rules to documents outside the pack's groups.
+- A rule that is off by default runs only if the config gives it a severity.
 - `core` is not a pack toggle: `packs: {core: off}` is an error. Disable core rules individually under `rules:`.
 - Unknown rule or pack names, unknown top-level keys and bad values exit 2 with a message naming the file and the offending name.
 - `on`/`off` and YAML booleans are accepted for packs; `false` also works for a rule.
@@ -92,12 +94,12 @@ $ cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings
 $ cargo test --locked
 test result: ok. 35 passed; 0 failed   (unit: config, ignore, model, loader, yamlpath, rules/engine/packs)
 test result: ok. 3 passed; 0 failed    (bin: clap definition)
-test result: ok. 21 passed; 0 failed   (tests/cli.rs)
-test result: ok. 1 passed; 0 failed    (tests/examples.rs)
+test result: ok. 23 passed; 0 failed   (tests/cli.rs)
+test result: ok. 2 passed; 0 failed    (tests/examples.rs)
 test result: ok. 9 passed; 0 failed    (tests/loader.rs)
 test result: ok. 5 passed; 0 failed    (tests/packs.rs; aws, gcp, azure)
 test result: ok. 1 passed; 0 failed    (tests/performance.rs; about 6 s, timing growth on a large example)
-test result: ok. 22 passed; 0 failed   (tests/rules.rs)
+test result: ok. 23 passed; 0 failed   (tests/rules.rs)
 test result: ok. 6 passed; 0 failed    (tests/sarif.rs; schema validation + snapshots)
 
 $ target/debug/xplint examples --format sarif | head -9; echo "exit=${PIPESTATUS[0]}"
@@ -124,8 +126,7 @@ examples/violations/missing-deletion-policy/composition.yaml:22: warning [compos
 examples/violations/missing-function/composition.yaml:20: error [composition-missing-function] step 'patch-and-transform' references function 'function-not-installed' which is not declared by any loaded Function (spec.pipeline[0].functionRef.name)
 examples/violations/patch-path-not-in-xrd/database.yaml:56: error [patch-path-not-in-xrd] path 'spec.sizee' is not defined in the XRD schema (spec.pipeline[0].input.resources[0].patches[0].fromFieldPath)
 examples/violations/patch-path-not-in-xrd/database.yaml:60: error [patch-path-not-in-xrd] path 'status.endpoint' is not defined in the XRD schema (spec.pipeline[0].input.resources[0].patches[1].toFieldPath)
-examples/violations/required-without-default/xrd.yaml:22: warning [xrd-required-without-default] field 'spec.region' is required but has no default (spec.versions[0].schema.openAPIV3Schema.properties.spec.required[1])
-3 error(s), 2 warning(s)
+3 error(s), 1 warning(s)
 exit=1
 
 $ target/debug/xplint examples/clean; echo "exit=$?"
@@ -148,8 +149,7 @@ $ printf 'rules:\n  patch-path-not-in-xrd: warning\n  composition-missing-functi
 examples/violations/missing-deletion-policy/composition.yaml:22: warning [composition-missing-deletion-policy] composed resource 'bucket' sets neither deletionPolicy nor managementPolicies (spec.pipeline[0].input.resources[0].base.spec)
 examples/violations/patch-path-not-in-xrd/database.yaml:56: warning [patch-path-not-in-xrd] path 'spec.sizee' is not defined in the XRD schema (spec.pipeline[0].input.resources[0].patches[0].fromFieldPath)
 examples/violations/patch-path-not-in-xrd/database.yaml:60: warning [patch-path-not-in-xrd] path 'status.endpoint' is not defined in the XRD schema (spec.pipeline[0].input.resources[0].patches[1].toFieldPath)
-examples/violations/required-without-default/xrd.yaml:22: warning [xrd-required-without-default] field 'spec.region' is required but has no default (spec.versions[0].schema.openAPIV3Schema.properties.spec.required[1])
-0 error(s), 4 warning(s)
+0 error(s), 3 warning(s)
 exit=0
 ```
 

@@ -55,6 +55,7 @@ fn with_set(test: &str, set: &str) -> PathBuf {
 }
 
 const MISSING_FN: &str = "violations/missing-function"; // error, composition.yaml:20
+const REQUIRED: &str = "violations/required-without-default"; // off by default, xrd.yaml:22
 const MISSING_DP: &str = "violations/missing-deletion-policy"; // warning, composition.yaml:22
 
 #[test]
@@ -131,12 +132,11 @@ fn directory_recursion_finds_nested_files_and_defaults_to_cwd() {
         "deep/er/violations/missing-function/composition.yaml:20",
         "deep/er/violations/missing-deletion-policy/composition.yaml:22",
         "deep/er/violations/patch-path-not-in-xrd/database.yaml:56",
-        "deep/er/violations/required-without-default/xrd.yaml:22",
     ] {
         assert!(s.contains(f), "missing {f} in:\n{s}");
     }
     assert!(!s.contains("clean/"), "{s}");
-    assert!(s.ends_with("3 error(s), 2 warning(s)\n"), "{s}");
+    assert!(s.ends_with("3 error(s), 1 warning(s)\n"), "{s}");
     // no PATHS: lints cwd
     let o2 = xplint(&d, &[]);
     assert_eq!(out(&o2).lines().count(), s.lines().count());
@@ -200,6 +200,50 @@ fn config_overrides_severity_both_ways() {
     let o = xplint(&d, &["set", "--config", "c.yaml"]);
     assert_eq!(code(&o), 1);
     assert!(out(&o).contains("error [composition-missing-deletion-policy]"));
+}
+
+#[test]
+fn a_rule_that_is_off_by_default_runs_only_when_the_config_names_it() {
+    let d = with_set("opt-in", REQUIRED);
+    let lint = |cfg: &str| {
+        fs::write(d.join("c.yaml"), cfg).unwrap();
+        let o = xplint(&d, &["set", "--config", "c.yaml"]);
+        (code(&o), out(&o))
+    };
+    assert_eq!(lint(""), (0, String::new()));
+    assert_eq!(
+        lint("rules:\n  xrd-required-without-default: off\n"),
+        (0, String::new())
+    );
+    // Turning on another rule does not turn on this one.
+    assert_eq!(
+        lint("rules:\n  composition-missing-function: warning\n"),
+        (0, String::new())
+    );
+    for (severity, want) in [("warning", 0), ("error", 1)] {
+        let (code, out) = lint(&format!(
+            "rules:\n  xrd-required-without-default: {severity}\n"
+        ));
+        assert_eq!(code, want, "{out}");
+        assert!(
+            out.contains(&format!(
+                "set/xrd.yaml:22: {severity} [xrd-required-without-default]"
+            )),
+            "{out}"
+        );
+    }
+}
+
+#[test]
+fn the_example_config_turns_its_rule_on() {
+    let d = with_set("opt-in-example", REQUIRED).join("set");
+    let o = xplint(&d, &[]);
+    assert_eq!(code(&o), 0);
+    assert!(
+        out(&o).contains("warning [xrd-required-without-default]"),
+        "{}",
+        out(&o)
+    );
 }
 
 #[test]

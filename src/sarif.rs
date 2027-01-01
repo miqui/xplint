@@ -55,6 +55,9 @@ pub struct Text {
 
 #[derive(Debug, Serialize)]
 pub struct Configuration {
+    /// Written only for rules that are off by default; SARIF assumes `true`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
     pub level: &'static str,
 }
 
@@ -133,6 +136,7 @@ pub fn build(diagnostics: &[Diagnostic], rules: &[RuleMeta]) -> SarifLog {
                 text: r.description.to_string(),
             },
             default_configuration: Configuration {
+                enabled: (!r.on_by_default).then_some(false),
                 level: level(r.severity),
             },
         })

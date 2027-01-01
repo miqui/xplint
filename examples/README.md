@@ -2,8 +2,9 @@
 
 Small XRD + Composition + Function sets for trying xplint's core rules. The
 `clean/` set must produce no findings; each `violations/` set triggers exactly
-one rule. `tests/examples.rs` lints this whole directory and asserts the table
-below, so it cannot drift.
+one rule. `violations/required-without-default` shows a rule that is off by default,
+so it comes with a `.xplint.yaml` that turns it on. `tests/examples.rs` lints this
+whole directory and asserts the table below, so it cannot drift.
 
 All files are linted together as one corpus (Functions and XRDs are looked up
 across every loaded file), so names are unique per set.
@@ -11,7 +12,7 @@ across every loaded file), so names are unique per set.
 | File | Rule | Severity | Line | Finding |
 |---|---|---|---|---|
 | `clean/database.yaml` | none | n/a | n/a | XRD with defaults on required fields, Function declared, one base with `deletionPolicy`, one with `managementPolicies`, valid patch paths |
-| `violations/required-without-default/xrd.yaml` | `xrd-required-without-default` | warning | 22 | `spec.region` is required but has no default |
+| `violations/required-without-default/xrd.yaml` | `xrd-required-without-default` | warning (off by default) | 22 | `spec.region` is required but has no default |
 | `violations/missing-function/composition.yaml` | `composition-missing-function` | error | 20 | step references `function-not-installed`; only `function-auto-ready` is declared |
 | `violations/missing-deletion-policy/composition.yaml` | `composition-missing-deletion-policy` | warning | 22 | base sets neither `deletionPolicy` nor `managementPolicies` |
 | `violations/patch-path-not-in-xrd/database.yaml` | `patch-path-not-in-xrd` | error | 56 | `fromFieldPath: spec.sizee` is not in the XRD schema |
@@ -44,7 +45,8 @@ cargo test --release --test performance -- --nocapture
 ```
 
 `clean/inline-ignore/xrd.yaml` uses no provider: it has a required field with no
-sensible default, suppressed by an inline `# xplint-ignore` comment.
+sensible default, suppressed by an inline `# xplint-ignore` comment. The comment only
+matters when `xrd-required-without-default` is turned on.
 
 ## Try it
 
@@ -53,7 +55,8 @@ Run these from the repo root (`cargo build` first, or use `cargo run --`):
 ```
 xplint examples/clean        # exit 0, no output
 xplint examples/clean/gcp    # one provider only
-xplint examples              # exit 1: 3 errors, 2 warnings (the table above)
+xplint examples              # exit 1: 3 errors, 1 warning (the table above, without the rule that is off)
+xplint --config examples/violations/required-without-default/.xplint.yaml examples   # all of the table
 xplint examples --format json
 ```
 

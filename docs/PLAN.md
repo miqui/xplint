@@ -77,7 +77,7 @@ flowchart TD
 - Rust: event loops, state machines, cargo features.
 
 ## Rule catalog (planned)
-- `xrd-required-without-default` (core, stage 2): XRD spec field listed in `required` without a schema default; warn.
+- `xrd-required-without-default` (core, stage 2): XRD spec field listed in `required` without a schema default; warn. Off by default since January 2027: on 8 real configurations it gave 44 warnings, none of them a mistake.
 - `composition-missing-function` (core, stage 2): pipeline step references a function not declared or not found; error.
 - `composition-missing-deletion-policy` (core, stage 2): composed managed resources lack explicit `deletionPolicy`; warn. Note: `deletionPolicy` vs `managementPolicies` behavior differs across Crossplane v1/v2 providers; verify against provider docs before implementing.
 - `patch-path-not-in-xrd` (core, stage 2): patch `fromFieldPath`/`toFieldPath` not in XRD schema; error.

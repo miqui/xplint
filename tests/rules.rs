@@ -12,9 +12,12 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 /// Lint one fixture file (its documents form the whole corpus) and keep one rule's findings.
+/// The rule runs even if it is off by default.
 fn lint(file: &str, rule: &str) -> Vec<Diagnostic> {
     let corpus = load_tree(&fixture(file)).unwrap();
-    Engine::with_core()
+    let mut engine = Engine::with_core();
+    engine.enable_rule(rule);
+    engine
         .run(&corpus)
         .into_iter()
         .filter(|d| d.rule == rule)
@@ -41,6 +44,16 @@ fn xrd_required_without_default() {
         )]
     );
     assert!(d[0].message.contains("spec.region"));
+}
+
+#[test]
+fn only_xrd_required_without_default_is_off_by_default() {
+    let off: Vec<&str> = Engine::with_core()
+        .rules()
+        .filter(|r| !r.on_by_default())
+        .map(|r| r.id())
+        .collect();
+    assert_eq!(off, ["xrd-required-without-default"]);
 }
 
 #[test]

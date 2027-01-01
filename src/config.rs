@@ -51,7 +51,8 @@ impl<'de> Deserialize<'de> for Toggle {
     }
 }
 
-/// Per-rule setting: `off`, or a severity override (`warning` / `error`).
+/// Per-rule setting: `off`, or a severity (`warning` / `error`), which also turns on
+/// a rule that is off by default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleSetting {
     Off,
@@ -109,7 +110,8 @@ impl Config {
         Config::parse(file, &text)
     }
 
-    /// Check names against `engine` and switch off packs set to `off`.
+    /// Check names against `engine`, switch off packs set to `off` and turn on the
+    /// rules that are off by default but have a severity here.
     /// Unknown rules/packs and any `core` toggle are errors.
     pub fn apply(&self, file: &Path, engine: &mut Engine) -> Result<(), ConfigError> {
         let invalid = |message: String| ConfigError::Invalid {
@@ -123,6 +125,11 @@ impl Config {
                     "unknown rule `{id}` (known rules: {})",
                     known.join(", ")
                 )));
+            }
+        }
+        for (id, setting) in &self.rules {
+            if matches!(setting, RuleSetting::Severity(_)) {
+                engine.enable_rule(id);
             }
         }
         for (name, toggle) in &self.packs {

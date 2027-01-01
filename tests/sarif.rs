@@ -97,6 +97,10 @@ fn structure_matches_spec() {
         assert!(r["shortDescription"]["text"].as_str().unwrap().len() > 5);
         let level = r["defaultConfiguration"]["level"].as_str().unwrap();
         assert!(["error", "warning", "note"].contains(&level));
+        let enabled = r["defaultConfiguration"]["enabled"]
+            .as_bool()
+            .unwrap_or(true);
+        assert_eq!(enabled, r["id"] != "xrd-required-without-default");
     }
     for res in v["runs"][0]["results"].as_array().unwrap() {
         let idx = res["ruleIndex"].as_u64().unwrap() as usize;
